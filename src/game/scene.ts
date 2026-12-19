@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GhostHandRig } from './ghostHand';
-import { StoreEnvironment, TOOL_DOCK_POSITIONS } from './storeEnv';
+import {
+  CUSTOMER_HAND_POS,
+  DRAWER_STORAGE_POS,
+  StoreEnvironment,
+  TOOL_DOCK_POSITIONS,
+} from './storeEnv';
 import {
   createBGAPadTexture,
   createContactShadowTexture,
@@ -96,7 +101,7 @@ const _vec3 = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _color = new THREE.Color();
 
-const PCB_SCALE = 0.72;
+const PCB_SCALE = 0.44;
 const PCB_THICKNESS = 0.24;
 const PCB_TOP_Y = PCB_THICKNESS + 0.04;
 const TRAY_POS = new THREE.Vector3(5.35, 0.14, -1.6);
@@ -619,12 +624,12 @@ export class RepairSceneController {
 
     const shadowTex = createContactShadowTexture();
     const contactShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.2, 8.6),
+      new THREE.PlaneGeometry(4.4, 5.6),
       new THREE.MeshBasicMaterial({
         map: shadowTex,
         transparent: true,
         depthWrite: false,
-        opacity: 0.65,
+        opacity: 0.62,
       }),
     );
     contactShadow.rotation.x = -Math.PI / 2;
@@ -805,8 +810,146 @@ export class RepairSceneController {
     this.storeEnv.dismissWalkInCustomer();
   }
 
-  public syncWaitingQueue(customers: Array<{ id: string; shirtColor: string }>) {
+  public syncWaitingQueue(
+    customers: Array<{ id: string; shirtColor: string; name?: string; seated?: boolean }>,
+  ) {
     this.storeEnv.syncWaitingQueue(customers);
+  }
+
+  public setDrawerViewOpen(open: boolean) {
+    this.storeEnv.setDrawerViewOpen(open);
+    this.cameraQueue = [];
+    if (open) {
+      if (this.microscopeActive || this.microscopeDiving) {
+        this.microscopeActive = false;
+        this.microscopeDiving = false;
+        this.microscopeCooldown = 0.85;
+        this.emitMicroscopeState(false, false, 1);
+      }
+      this.cameraTargetPos = new THREE.Vector3(9.6, 3.2, 15.6);
+      this.cameraTargetLook = new THREE.Vector3(9.4, -1.6, 6.2);
+    } else {
+      this.setCameraPreset('board', false);
+    }
+  }
+
+  public setLanguage(lang: 'en' | 'bn') {
+    this.storeEnv.setLanguage(lang);
+  }
+
+  /**
+   * Plays the full customer-to-technician phone handover animation:
+   * - 'microscope': customer passes phone -> ghost hand grabs it -> places it under the microscope on the ESD mat.
+   * - 'drawer': customer passes phone -> ghost hand grabs it -> camera peeks at right pedestal drawer -> slides open, stores phone, slides shut.
+   */
+  public playCustomerHandover(mode: 'microscope' | 'drawer', onComplete?: () => void) {
+    this.cameraQueue = [];
+    if (this.microscopeActive || this.microscopeDiving) {
+      this.microscopeActive = false;
+      this.microscopeDiving = false;
+      this.microscopeCooldown = 0.9;
+      this.emitMicroscopeState(false, false, 1);
+    }
+
+    if (mode === 'microscope') {
+      // Frame the customer passing the phone over the bench to the microscope
+      this.cameraTargetPos = new THREE.Vector3(0.4, 9.6, 8.2);
+      this.cameraTargetLook = new THREE.Vector3(0.0, 0.7, -1.6);
+
+      this.ghostHand.playSequence(
+        [
+          {
+            x: CUSTOMER_HAND_POS.x + 0.3,
+            y: CUSTOMER_HAND_POS.y + 0.6,
+            z: CUSTOMER_HAND_POS.z + 1.1,
+            pose: 'pinch',
+            duration: 0.25,
+            opacity: 0.45,
+          },
+          {
+            x: -0.4,
+            y: 3.0,
+            z: -3.2,
+            pose: 'pinch',
+            duration: 0.34,
+            opacity: 0.5,
+          },
+          {
+            x: 0.15,
+            y: 1.75,
+            z: -0.75,
+            pose: 'pinch',
+            duration: 0.28,
+            opacity: 0.46,
+          },
+          {
+            x: 0.15,
+            y: 1.15,
+            z: 0.05,
+            pose: 'idle',
+            duration: 0.22,
+            opacity: 0.25,
+          },
+        ],
+        true,
+      );
+
+      this.storeEnv.startHandoverAnimation('microscope', () => {
+        this.cameraTargetPos = new THREE.Vector3(0.25, 8.2, 5.8);
+        this.cameraTargetLook = new THREE.Vector3(0.2, 0.25, -0.3);
+        onComplete?.();
+      });
+    } else {
+      // Smoothly swing camera to show the right-side under-desk table drawer opening & receiving the phone
+      this.cameraTargetPos = new THREE.Vector3(10.8, 3.6, 17.8);
+      this.cameraTargetLook = new THREE.Vector3(7.4, -1.1, 4.6);
+
+      this.ghostHand.playSequence(
+        [
+          {
+            x: CUSTOMER_HAND_POS.x + 0.3,
+            y: CUSTOMER_HAND_POS.y + 0.5,
+            z: CUSTOMER_HAND_POS.z + 1.0,
+            pose: 'pinch',
+            duration: 0.28,
+            opacity: 0.45,
+          },
+          {
+            x: 2.8,
+            y: 3.1,
+            z: -2.4,
+            pose: 'pinch',
+            duration: 0.38,
+            opacity: 0.48,
+          },
+          {
+            x: 7.4,
+            y: 2.3,
+            z: 2.7,
+            pose: 'pinch',
+            duration: 0.38,
+            opacity: 0.48,
+          },
+          {
+            x: DRAWER_STORAGE_POS.x,
+            y: DRAWER_STORAGE_POS.y + 1.4,
+            z: DRAWER_STORAGE_POS.z + 0.4,
+            pose: 'idle',
+            duration: 0.42,
+            opacity: 0.32,
+          },
+        ],
+        true,
+      );
+
+      this.storeEnv.startHandoverAnimation('drawer', () => {
+        // Ease gently back to the workbench view once the drawer shuts
+        window.setTimeout(() => {
+          this.setCameraPreset('board', false);
+        }, 420);
+        onComplete?.();
+      });
+    }
   }
 
   public stopActiveHeat() {
@@ -1534,22 +1677,22 @@ export class RepairSceneController {
 
     this.cameraQueue = [
       {
-        // Step 1: Lean into the stereo binocular eyepieces
-        pos: new THREE.Vector3(0.25, 5.55, -2.1),
-        look: new THREE.Vector3(0.25, 4.05, -3.65),
+        // Step 1: Lean into the enlarged stereo binocular eyepieces
+        pos: new THREE.Vector3(0.25, 7.65, -0.1),
+        look: new THREE.Vector3(0.25, 5.35, -1.95),
         speed: 10.5,
         isDive: true,
       },
       {
         // Step 2: Plunge down through the optical zoom barrel & LED ring light
-        pos: new THREE.Vector3(0.25, 2.75, -3.75),
-        look: new THREE.Vector3(wx, wy, wz - 0.1),
+        pos: new THREE.Vector3(0.25, 3.85, -1.95),
+        look: new THREE.Vector3(wx, wy, wz - 0.05),
         speed: 12.5,
         isDive: true,
       },
       {
-        // Step 3: Emerge right above the PCB work area under microscope magnification
-        pos: new THREE.Vector3(wx + 0.25, 4.0, wz + 1.45),
+        // Step 3: Emerge tightly above the compact PCB under microscope magnification
+        pos: new THREE.Vector3(wx + 0.18, 2.75, wz + 0.95),
         look: new THREE.Vector3(wx, wy, wz),
         speed: 9.5,
         isDive: false,
@@ -1869,28 +2012,28 @@ export class RepairSceneController {
       pos = new THREE.Vector3(0.0, 4.4, 13.8);
       look = new THREE.Vector3(-0.2, 0.35, -9.2);
     } else if (preset === 'board') {
-      pos = new THREE.Vector3(0.3, 10.2, 6.9);
-      look = new THREE.Vector3(0.3, 0.2, 0.0);
+      pos = new THREE.Vector3(0.25, 8.2, 5.8);
+      look = new THREE.Vector3(0.2, 0.25, -0.3);
     } else if (preset === 'angle') {
-      pos = new THREE.Vector3(6.2, 6.9, 7.8);
-      look = new THREE.Vector3(0.2, 0.2, -0.3);
+      pos = new THREE.Vector3(5.6, 6.2, 7.0);
+      look = new THREE.Vector3(0.2, 0.25, -0.5);
     } else if (preset === 'shield' && this.ticket) {
       const s = this.ticket.board.shield;
-      pos = new THREE.Vector3(s.x * PCB_SCALE + 0.9, 4.8, s.z * PCB_SCALE + 2.8);
-      look = new THREE.Vector3(s.x * PCB_SCALE, 0.25, s.z * PCB_SCALE);
+      pos = new THREE.Vector3(s.x * PCB_SCALE + 0.7, 3.8, s.z * PCB_SCALE + 2.1);
+      look = new THREE.Vector3(s.x * PCB_SCALE, 0.18, s.z * PCB_SCALE);
     } else if (preset === 'closeup' && this.ticket) {
       const focusId = this.syncState.helpHighlightId;
       const comp =
         this.ticket.board.components.find((c) => c.id === focusId) ||
         this.ticket.board.components.find((c) => c.id === this.ticket!.faultyComponentId) ||
         this.ticket.board.components[0];
-      pos = new THREE.Vector3(comp.x * PCB_SCALE + 0.25, 4.0, comp.z * PCB_SCALE + 1.45);
+      pos = new THREE.Vector3(comp.x * PCB_SCALE + 0.18, 2.75, comp.z * PCB_SCALE + 0.95);
       look = new THREE.Vector3(comp.x * PCB_SCALE, PCB_TOP_Y * PCB_SCALE + 0.04, comp.z * PCB_SCALE);
       this.microscopeActive = true;
       this.emitMicroscopeState(true, false, this.computeMagnification());
     } else {
-      pos = new THREE.Vector3(0.3, 10.2, 6.9);
-      look = new THREE.Vector3(0.3, 0.2, 0.0);
+      pos = new THREE.Vector3(0.25, 8.2, 5.8);
+      look = new THREE.Vector3(0.2, 0.25, -0.3);
     }
 
     if (instant) {

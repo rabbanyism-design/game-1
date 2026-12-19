@@ -8,6 +8,7 @@ import {
   Maximize2,
   X,
 } from 'lucide-react';
+import type { Translations } from '../game/i18n';
 import {
   ASSEMBLY_LAYERS,
   type AssemblyLayerId,
@@ -18,6 +19,7 @@ interface TeardownPanelProps {
   removedLayers: Record<AssemblyLayerId, boolean>;
   autoRunning: boolean;
   collapsed: boolean;
+  t?: Translations;
   onToggleCollapse: () => void;
   onToggleLayer: (id: AssemblyLayerId) => void;
   onAutoOpen: () => void;
@@ -29,6 +31,7 @@ export function TeardownPanel({
   removedLayers,
   autoRunning,
   collapsed,
+  t,
   onToggleCollapse,
   onToggleLayer,
   onAutoOpen,
@@ -45,7 +48,7 @@ export function TeardownPanel({
         className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-[#0e141c]/95 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 shadow-xl"
       >
         <Eye className="h-3.5 w-3.5" />
-        Teardown ({openCount}/{ASSEMBLY_LAYERS.length})
+        {t ? `${t.teardown} (${openCount}/${ASSEMBLY_LAYERS.length})` : `Teardown (${openCount}/${ASSEMBLY_LAYERS.length})`}
       </button>
     );
   }
@@ -56,10 +59,12 @@ export function TeardownPanel({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
             <Layers className="h-3.5 w-3.5 shrink-0" />
-            <span>Full Phone Teardown</span>
+            <span>{t?.teardownTitle ?? 'Full Phone Teardown'}</span>
           </div>
           <div className="truncate text-[10px] text-slate-400">
-            {openCount}/{ASSEMBLY_LAYERS.length} layers opened · tap any 3D part to inspect
+            {t
+              ? t.teardownLayers(openCount, ASSEMBLY_LAYERS.length)
+              : `${openCount}/${ASSEMBLY_LAYERS.length} layers opened · tap any 3D part to inspect`}
           </div>
         </div>
         <div className="flex items-center gap-0.5">
@@ -95,7 +100,7 @@ export function TeardownPanel({
           }`}
         >
           <Maximize2 className="h-3.5 w-3.5" />
-          Auto Open
+          {t?.autoOpen ?? 'Auto Open'}
         </button>
         <button
           type="button"
@@ -103,7 +108,7 @@ export function TeardownPanel({
           className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-100 hover:bg-slate-700"
         >
           <Minimize2 className="h-3.5 w-3.5" />
-          Auto Close
+          {t?.autoClose ?? 'Auto Close'}
         </button>
       </div>
 
@@ -139,11 +144,11 @@ export function TeardownPanel({
               >
                 {isOpen ? (
                   <>
-                    <ChevronDown className="h-2.5 w-2.5" /> OPEN
+                    <ChevronDown className="h-2.5 w-2.5" /> {t?.layerOpen ?? 'OPEN'}
                   </>
                 ) : (
                   <>
-                    <ChevronUp className="h-2.5 w-2.5" /> SHUT
+                    <ChevronUp className="h-2.5 w-2.5" /> {t?.layerShut ?? 'SHUT'}
                   </>
                 )}
               </span>
@@ -153,9 +158,8 @@ export function TeardownPanel({
       </div>
 
       <p className="mt-2 text-[10px] leading-snug text-slate-400">
-        On the logic board: <span className="text-sky-300">Wi-Fi/BT</span>,{' '}
-        <span className="text-amber-300">NFC</span> &amp;{' '}
-        <span className="text-purple-300">UWB</span> chips are labeled beside SoC, RAM &amp; NAND.
+        {t?.teardownNote ??
+          'On the logic board: Wi-Fi/BT, NFC & UWB chips are labeled beside SoC, RAM & NAND.'}
       </p>
     </div>
   );

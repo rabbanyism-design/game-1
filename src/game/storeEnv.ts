@@ -134,6 +134,7 @@ interface PersonRig {
   rightLeg: THREE.Mesh;
   leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
+  heldPhone?: THREE.Object3D;
 }
 
 interface QueuedRig {
@@ -141,6 +142,13 @@ interface QueuedRig {
   shirtColor: string;
   rig: PersonRig;
   slotIndex: number;
+  seated: boolean;
+}
+
+interface TrafficCar {
+  group: THREE.Group;
+  speed: number;
+  dir: 1 | -1;
 }
 
 const SKIN_TONES = ['#e8be9e', '#c68d65', '#f2d3bc', '#9c6b47', '#d8a682'];
@@ -177,25 +185,38 @@ function createPersonRig(shirtColor: string, pantsColor: string, skinColor: stri
   const rightArm = new THREE.Mesh(armGeo, shirtMat);
   rightArm.position.set(0.62, 2.12, 0);
 
+  let heldPhone: THREE.Object3D | undefined;
   if (withPhone) {
-    const phone = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.34, 0.05),
-      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.25, metalness: 0.5 }),
+    const phoneGroup = new THREE.Group();
+    const chassis = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.42, 0.06),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.25, metalness: 0.65 }),
     );
-    phone.position.set(0, -0.58, 0.14);
-    leftArm.add(phone);
-    leftArm.rotation.x = -0.65;
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.18, 0.36),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8' }),
+    );
+    screen.position.z = 0.032;
+    phoneGroup.add(chassis, screen);
+    phoneGroup.position.set(0, -0.58, 0.16);
+    phoneGroup.rotation.x = 0.35;
+    leftArm.add(phoneGroup);
+    leftArm.rotation.x = -0.82;
+    heldPhone = phoneGroup;
   }
 
   g.add(head, hair, torso, leftLeg, rightLeg, leftArm, rightArm);
   // Scale to realistic adult height relative to benchtop (table y=0, floor y=-5.6, doorway ceiling y=+6.3)
   g.scale.setScalar(2.45);
-  return { group: g, leftLeg, rightLeg, leftArm, rightArm };
+  return { group: g, leftLeg, rightLeg, leftArm, rightArm, heldPhone };
 }
 
 const TABLE_FLOOR_Y = -5.6;
 // Open entrance doorway centered clearly behind the workbench so customers are unmistakable
 const DOOR_CENTER_X = -1.8;
+
+export const DRAWER_STORAGE_POS = new THREE.Vector3(9.6, -1.6, 7.6);
+export const CUSTOMER_HAND_POS = new THREE.Vector3(-1.5, 2.2, -6.2);
 
 export const TOOL_DOCK_POSITIONS = {
   hot_air: new THREE.Vector3(-8.02, 1.25, -4.35),
@@ -287,11 +308,44 @@ export class StoreEnvironment {
   // Incoming walk-in customer walking THROUGH doorway into the shop
   private walkInGroup = new THREE.Group();
   private walkInMeshParts: PersonRig | null = null;
-  private walkInState: 'idle' | 'entering' | 'waiting' | 'leaving' = 'idle';
+  private walkInState: 'idle' | 'entering' | 'waiting' | 'handing_over' | 'leaving' = 'idle';
+  private greetingSprite: THREE.Sprite | null = null;
+  private greetingTex: THREE.CanvasTexture | null = null;
+  private currentLang: 'en' | 'bn' = 'en';
 
-  // Queued waiting customers physically standing inside the shop
+  // Slidable right-side table pedestal top drawer & handover phone animation
+  private rightTopDrawerGroup: THREE.Group | null = null;
+  private drawerBaseZ = 5.75;
+  private drawerOpenT = 0;
+  private drawerTargetOpen = 0;
+  private drawerManualOpen = false;
+  private drawerStoredPhonesGroup = new THREE.Group();
+  private handoverPhoneGroup = new THREE.Group();
+  private handoverAnim: {
+    mode: 'microscope' | 'drawer';
+    t: number;
+    duration: number;
+    points: THREE.Vector3[];
+    onComplete?: () => void;
+    completed: boolean;
+  } | null = null;
+
+  // Queued waiting customers physically sitting on shop chairs (15m/30m only; 1h/2h leave & return!)
   private queueGroup = new THREE.Group();
   private queuedRigs: QueuedRig[] = [];
+
+  // Exterior road cars & periodic Thief Snatch + Police Chase scene
+  private cars: TrafficCar[] = [];
+  private chaseGroup = new THREE.Group();
+  private chaseVictim!: PersonRig;
+  private chaseThief!: PersonRig;
+  private chasePolice!: PersonRig;
+  private chaseLootBag!: THREE.Mesh;
+  private chaseSirenRed!: THREE.Mesh;
+  private chaseSirenBlue!: THREE.Mesh;
+  private chaseTimer = 6.0;
+  private chaseActive = false;
+  private chaseProgress = 0;
 
   // Dynamic live-updating benchtop station monitors & docked tool refs
   private hotAirLcd!: LiveLCD;
@@ -353,7 +407,11 @@ export class StoreEnvironment {
     this.buildLeftBenchTools();
     this.buildMiniUpperShelves();
     this.buildStoreRoom();
+    this.buildWaitingAreaAndWaterFilter();
+    this.buildGadgetShowcases();
     this.buildPedestrians();
+    this.buildRoadTraffic();
+    this.buildStreetChase();
     this.group.add(this.walkInGroup);
     this.group.add(this.queueGroup);
 
@@ -430,13 +488,55 @@ export class StoreEnvironment {
       // 3 sleek recessed drawer faces + slim brushed handles on front side
       for (let d = 0; d < 3; d++) {
         const dy = TABLE_FLOOR_Y + 0.95 + d * 1.25;
-        const face = new THREE.Mesh(new THREE.BoxGeometry(4.95, 1.04, 0.18), drawerMat);
-        face.position.set(cx, dy, 5.75);
-        const handle = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.1, 0.14), silverTrim);
-        handle.position.set(cx, dy + 0.22, 5.88);
-        this.group.add(face, handle);
+        if (cx > 0 && d === 2) {
+          // Slidable top-right table drawer where queued customer phones are stored
+          const drw = new THREE.Group();
+          drw.position.set(cx, dy, 5.75);
+          this.drawerBaseZ = 5.75;
+
+          const face = new THREE.Mesh(new THREE.BoxGeometry(4.95, 1.04, 0.18), drawerMat);
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.1, 0.14), silverTrim);
+          handle.position.set(0, 0.22, 0.13);
+
+          // Interior drawer tray walls + felt bottom mat for resting queued phones
+          const trayMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
+          const trayFloor = new THREE.Mesh(new THREE.BoxGeometry(4.75, 0.1, 3.6), trayMat);
+          trayFloor.position.set(0, -0.42, -1.85);
+          const trayL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.78, 3.6), blackSteel);
+          trayL.position.set(-2.32, -0.08, -1.85);
+          const trayR = trayL.clone();
+          trayR.position.x = 2.32;
+          const trayBack = new THREE.Mesh(new THREE.BoxGeometry(4.75, 0.78, 0.12), blackSteel);
+          trayBack.position.set(0, -0.08, -3.6);
+
+          this.drawerStoredPhonesGroup.position.set(0, -0.3, -1.65);
+          drw.add(face, handle, trayFloor, trayL, trayR, trayBack, this.drawerStoredPhonesGroup);
+          this.rightTopDrawerGroup = drw;
+          this.group.add(drw);
+        } else {
+          const face = new THREE.Mesh(new THREE.BoxGeometry(4.95, 1.04, 0.18), drawerMat);
+          face.position.set(cx, dy, 5.75);
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.1, 0.14), silverTrim);
+          handle.position.set(cx, dy + 0.22, 5.88);
+          this.group.add(face, handle);
+        }
       }
     });
+
+    // Build reusable 3D animated handover phone mesh (carried from customer to microscope / drawer)
+    const hpBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 0.14, 1.85),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.25, metalness: 0.7 }),
+    );
+    const hpScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.84, 1.7),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8' }),
+    );
+    hpScreen.rotation.x = -Math.PI / 2;
+    hpScreen.position.y = 0.075;
+    this.handoverPhoneGroup.add(hpBody, hpScreen);
+    this.handoverPhoneGroup.visible = false;
+    this.group.add(this.handoverPhoneGroup);
 
     // Twin horizontal cross-brace rails linking left & right pedestals
     [TABLE_FLOOR_Y + 0.65, -1.65].forEach((ry) => {
@@ -452,7 +552,8 @@ export class StoreEnvironment {
    */
   private buildMicroscope() {
     const scope = new THREE.Group();
-    scope.position.set(0.25, 0.0, -6.15);
+    scope.position.set(0.25, 0.0, -5.25);
+    scope.scale.setScalar(1.38);
 
     const darkMetal = new THREE.MeshStandardMaterial({
       color: '#1e242e',
@@ -1158,6 +1259,366 @@ export class StoreEnvironment {
     }
   }
 
+  /**
+   * Colorful waiting chairs inside the shop + public drinking water filter/dispenser + potted plant.
+   */
+  private buildWaitingAreaAndWaterFilter() {
+    const chairColors = ['#f43f5e', '#14b8a6', '#0ea5e9', '#f59e0b'];
+    const legMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45, metalness: 0.72 });
+
+    chairColors.forEach((col, i) => {
+      const cx = 4.2 + i * 2.4;
+      const cz = -9.6;
+      const chair = new THREE.Group();
+      chair.position.set(cx, TABLE_FLOOR_Y, cz);
+
+      const cushionMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.62 });
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.24, 1.45), cushionMat);
+      seat.position.set(0, 1.35, 0);
+      seat.castShadow = true;
+      seat.receiveShadow = true;
+
+      const back = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.45, 0.22), cushionMat);
+      back.position.set(0, 2.15, -0.62);
+      back.castShadow = true;
+
+      const legGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.32, 8);
+      [
+        [-0.6, -0.55],
+        [0.6, -0.55],
+        [-0.6, 0.55],
+        [0.6, 0.55],
+      ].forEach(([lx, lz]) => {
+        const leg = new THREE.Mesh(legGeo, legMat);
+        leg.position.set(lx, 0.66, lz);
+        chair.add(leg);
+      });
+
+      chair.add(seat, back);
+      this.group.add(chair);
+    });
+
+    // Public Drinking Water Filter / Dispenser near waiting chairs & entrance
+    const water = new THREE.Group();
+    water.position.set(2.05, TABLE_FLOOR_Y, -10.2);
+
+    const bodyWhite = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35, metalness: 0.12 });
+    const cyanTrim = new THREE.MeshStandardMaterial({ color: '#06b6d4', roughness: 0.38, metalness: 0.2 });
+    const bottleMat = new THREE.MeshPhysicalMaterial({
+      color: '#38bdf8',
+      roughness: 0.08,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.62,
+    });
+
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.35, 3.1, 1.25), bodyWhite);
+    cabinet.position.y = 1.55;
+    cabinet.castShadow = true;
+
+    const frontAccent = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.82, 0.12), cyanTrim);
+    frontAccent.position.set(0, 2.45, 0.61);
+
+    const dripTray = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.14, 0.38),
+      new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.5, metalness: 0.5 }),
+    );
+    dripTray.position.set(0, 1.92, 0.72);
+
+    // Hot (red) & Cold (blue) water taps
+    const hotTap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.22, 0.22),
+      new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.3 }),
+    );
+    hotTap.position.set(-0.28, 2.32, 0.72);
+    const coldTap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.22, 0.22),
+      new THREE.MeshStandardMaterial({ color: '#3b82f6', roughness: 0.3 }),
+    );
+    coldTap.position.set(0.28, 2.32, 0.72);
+
+    // Inverted 20L purified blue water jug on top
+    const jugNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.36, 16), bottleMat);
+    jugNeck.position.y = 3.25;
+    const jugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 1.45, 20), bottleMat);
+    jugBody.position.y = 4.12;
+    const jugTop = new THREE.Mesh(new THREE.SphereGeometry(0.58, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), bottleMat);
+    jugTop.position.y = 4.82;
+
+    // Paper cup dispenser tube mounted on side
+    const cupTube = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.16, 0.9, 12),
+      new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.3 }),
+    );
+    cupTube.position.set(0.78, 2.55, 0.1);
+
+    water.add(cabinet, frontAccent, dripTray, hotTap, coldTap, jugNeck, jugBody, jugTop, cupTube);
+    this.group.add(water);
+
+    // Cheerful indoor potted plant beside left showcase
+    const plant = new THREE.Group();
+    plant.position.set(-14.4, TABLE_FLOOR_Y, -9.9);
+    const pot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.68, 0.48, 1.35, 14),
+      new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.68 }),
+    );
+    pot.position.y = 0.68;
+    const leafMat = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.72 });
+    const leafMat2 = new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.7 });
+    [
+      [0, 2.1, 0, 0.95, leafMat],
+      [-0.45, 2.45, 0.25, 0.68, leafMat2],
+      [0.48, 2.35, -0.2, 0.72, leafMat2],
+      [0, 2.85, 0.1, 0.65, leafMat],
+    ].forEach(([lx, ly, lz, r, mat]) => {
+      const bush = new THREE.Mesh(new THREE.SphereGeometry(r as number, 10, 8), mat as THREE.Material);
+      bush.position.set(lx as number, ly as number, lz as number);
+      plant.add(bush);
+    });
+    plant.add(pot);
+    this.group.add(plant);
+  }
+
+  /**
+   * Two illuminated glass display showcases stocked with colorful smartphones, earbuds,
+   * smartwatches, headphones, power banks, speakers, tablets, and boxed gadgets.
+   */
+  private buildGadgetShowcases() {
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4, metalness: 0.65 });
+    const baseMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.55 });
+    const ledMat = new THREE.MeshBasicMaterial({ color: '#fef9c3' });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#e0f2fe',
+      transparent: true,
+      opacity: 0.16,
+      roughness: 0.1,
+      metalness: 0.1,
+      depthWrite: false,
+    });
+
+    const gadgetColors = [
+      '#38bdf8', '#f43f5e', '#10b981', '#f59e0b', '#a855f7', '#0ea5e9', '#ec4899', '#fbbf24',
+    ];
+
+    [-10.6, 14.5].forEach((sx, cabIdx) => {
+      const cab = new THREE.Group();
+      cab.position.set(sx, TABLE_FLOOR_Y, -10.3);
+
+      const base = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.1, 1.9), baseMat);
+      base.position.y = 1.05;
+      cab.add(base);
+
+      // Colorful LED brand plinth stripe
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(5.24, 0.18, 0.1),
+        new THREE.MeshBasicMaterial({ color: cabIdx === 0 ? '#06b6d4' : '#f59e0b' }),
+      );
+      stripe.position.set(0, 1.85, 0.96);
+      cab.add(stripe);
+
+      // Top canopy + warm interior LED strip
+      const top = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.35, 1.9), frameMat);
+      top.position.y = 8.4;
+      const led = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.08, 0.25), ledMat);
+      led.position.set(0, 8.2, 0.15);
+      cab.add(top, led);
+
+      // Vertical corner posts
+      [
+        [-2.5, -0.85],
+        [2.5, -0.85],
+        [-2.5, 0.85],
+        [2.5, 0.85],
+      ].forEach(([px, pz]) => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 6.2, 0.16), frameMat);
+        post.position.set(px, 5.2, pz);
+        cab.add(post);
+      });
+
+      // Clear glass enclosure
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(4.95, 6.1, 1.65), glassMat);
+      glass.position.y = 5.2;
+      cab.add(glass);
+
+      // 3 interior display shelves loaded with colorful gadgets
+      [3.5, 5.2, 6.8].forEach((sy, shelfIdx) => {
+        const shelf = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.1, 1.5), glassMat);
+        shelf.position.y = sy;
+        cab.add(shelf);
+
+        for (let g = 0; g < 6; g++) {
+          const gx = -1.9 + g * 0.76;
+          const col = gadgetColors[(g + shelfIdx * 3 + cabIdx * 2) % gadgetColors.length];
+          const gMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.32, metalness: 0.35 });
+
+          if (shelfIdx === 0) {
+            // Standing colorful phone boxes + demo smartphones
+            const box = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.15, 0.26), gMat);
+            box.position.set(gx, sy + 0.62, -0.2);
+            const screen = new THREE.Mesh(
+              new THREE.PlaneGeometry(0.38, 0.76),
+              new THREE.MeshBasicMaterial({ color: '#0f172a' }),
+            );
+            screen.position.set(gx, sy + 0.6, 0.35);
+            const stand = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.82, 0.08), gMat);
+            stand.position.set(gx, sy + 0.45, 0.3);
+            stand.rotation.x = -0.2;
+            cab.add(box, stand, screen);
+          } else if (shelfIdx === 1) {
+            // Mix of Bluetooth speakers, power banks & tablets
+            if (g % 2 === 0) {
+              const speaker = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.85, 14), gMat);
+              speaker.position.set(gx, sy + 0.48, 0);
+              cab.add(speaker);
+            } else {
+              const tablet = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.92, 0.12), gMat);
+              tablet.position.set(gx, sy + 0.5, 0);
+              cab.add(tablet);
+            }
+          } else {
+            // Wireless earbuds cases, smartwatches & over-ear headphones
+            if (g % 3 === 0) {
+              const band = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.08, 10, 18, Math.PI), gMat);
+              band.position.set(gx, sy + 0.55, 0);
+              const earL = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 12), gMat);
+              earL.rotation.z = Math.PI / 2;
+              earL.position.set(gx - 0.3, sy + 0.5, 0);
+              const earR = earL.clone();
+              earR.position.x = gx + 0.3;
+              cab.add(band, earL, earR);
+            } else {
+              const budCase = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.44, 0.3), gMat);
+              budCase.position.set(gx, sy + 0.27, 0);
+              cab.add(budCase);
+            }
+          }
+        }
+      });
+
+      this.group.add(cab);
+    });
+  }
+
+  /**
+   * Two-lane street traffic: dashed white center markings + 6 colorful driving cars.
+   */
+  private buildRoadTraffic() {
+    // Dashed centerline stripes
+    const stripeMat = new THREE.MeshBasicMaterial({ color: '#e2e8f0' });
+    for (let x = -36; x <= 36; x += 6) {
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 0.34), stripeMat);
+      dash.rotation.x = -Math.PI / 2;
+      dash.position.set(x, TABLE_FLOOR_Y - 0.04, -29.5);
+      this.group.add(dash);
+    }
+
+    const carColors = ['#ef4444', '#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#f8fafc'];
+    const glassMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.18, metalness: 0.85 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
+    const headMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+    const tailMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
+
+    carColors.forEach((col, i) => {
+      const car = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.3, metalness: 0.5 });
+
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.05, 2.2), bodyMat);
+      chassis.position.y = 1.05;
+      const cabin = new THREE.Mesh(
+        new THREE.BoxGeometry(i % 2 === 0 ? 2.8 : 3.4, 0.95, 1.95),
+        glassMat,
+      );
+      cabin.position.set(i % 2 === 0 ? -0.15 : -0.25, 1.98, 0);
+
+      // Wheels
+      const wheelGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.35, 12);
+      wheelGeo.rotateX(Math.PI / 2);
+      [
+        [-1.55, 0.5, 1.08],
+        [1.55, 0.5, 1.08],
+        [-1.55, 0.5, -1.08],
+        [1.55, 0.5, -1.08],
+      ].forEach(([wx, wy, wz]) => {
+        const w = new THREE.Mesh(wheelGeo, tireMat);
+        w.position.set(wx, wy, wz);
+        car.add(w);
+      });
+
+      // Headlights & Taillights
+      [-0.75, 0.75].forEach((lz) => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.28, 0.42), headMat);
+        hl.position.set(2.42, 1.05, lz);
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.28, 0.42), tailMat);
+        tl.position.set(-2.42, 1.05, lz);
+        car.add(hl, tl);
+      });
+
+      car.add(chassis, cabin);
+      const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const laneZ = dir === 1 ? -25.2 : -33.8;
+      car.position.set(-30 + i * 11.5, TABLE_FLOOR_Y - 0.08, laneZ);
+      car.rotation.y = dir === 1 ? 0 : Math.PI;
+      this.group.add(car);
+      this.cars.push({ group: car, speed: 9.5 + (i % 3) * 3.1, dir });
+    });
+  }
+
+  /**
+   * Periodic sidewalk scene visible straight through the storefront windows:
+   * a thief snatches a bright golden bag from a passerby and a police officer
+   * sprints behind him with a flashing red/blue beacon!
+   */
+  private buildStreetChase() {
+    this.chaseVictim = createPersonRig('#eab308', '#1e293b', SKIN_TONES[0], false);
+    this.chaseThief = createPersonRig('#111827', '#09090b', SKIN_TONES[2], false);
+    this.chasePolice = createPersonRig('#1e3a8a', '#0f172a', SKIN_TONES[1], false);
+
+    // Thief red mask band
+    const mask = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.2, 0.5),
+      new THREE.MeshBasicMaterial({ color: '#dc2626' }),
+    );
+    mask.position.set(0, 3.15, 0.2);
+    this.chaseThief.group.add(mask);
+
+    // Police peaked cap + flashing red/blue shoulder sirens
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.46, 0.44, 0.28, 12),
+      new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.4 }),
+    );
+    cap.position.set(0, 3.68, 0);
+    this.chaseSirenRed = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 8, 8),
+      new THREE.MeshBasicMaterial({ color: '#ef4444' }),
+    );
+    this.chaseSirenRed.position.set(-0.36, 2.95, 0);
+    this.chaseSirenBlue = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 8, 8),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8' }),
+    );
+    this.chaseSirenBlue.position.set(0.36, 2.95, 0);
+    this.chasePolice.group.add(cap, this.chaseSirenRed, this.chaseSirenBlue);
+
+    // Snatched golden loot bag
+    this.chaseLootBag = new THREE.Mesh(
+      new THREE.BoxGeometry(0.48, 0.56, 0.28),
+      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.4, metalness: 0.2 }),
+    );
+
+    this.chaseVictim.group.rotation.y = Math.PI / 2;
+    this.chaseThief.group.rotation.y = Math.PI / 2;
+    this.chasePolice.group.rotation.y = Math.PI / 2;
+
+    this.chaseGroup.add(
+      this.chaseVictim.group,
+      this.chaseThief.group,
+      this.chasePolice.group,
+      this.chaseLootBag,
+    );
+    this.chaseGroup.visible = false;
+    this.group.add(this.chaseGroup);
+  }
+
   public applyTheme(theme: StoreTheme) {
     this.currentTheme = theme;
     const p = THEME_PALETTES[theme];
@@ -1316,12 +1777,79 @@ export class StoreEnvironment {
     this.oscTex.needsUpdate = true;
   }
 
+  private rebuildGreetingSprite(lang: 'en' | 'bn') {
+    if (this.greetingTex) {
+      this.greetingTex.dispose();
+      this.greetingTex = null;
+    }
+    const text = lang === 'bn' ? 'আসসালামু আলাইকুম!' : 'Assalamu Alaikum!';
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 140;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.roundRect(12, 12, 488, 102, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pointer tail
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.beginPath();
+    ctx.moveTo(234, 112);
+    ctx.lineTo(256, 134);
+    ctx.lineTo(278, 112);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ecfdf5';
+    ctx.font =
+      lang === 'bn'
+        ? 'bold 44px "Noto Sans Bengali", sans-serif'
+        : 'bold 42px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 256, 64);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.greetingTex = tex;
+
+    if (!this.greetingSprite) {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      const sp = new THREE.Sprite(mat);
+      sp.scale.set(2.35, 0.64, 1);
+      sp.position.set(0, 4.15, 0.15);
+      sp.renderOrder = 60;
+      this.greetingSprite = sp;
+    } else {
+      const mat = this.greetingSprite.material as THREE.SpriteMaterial;
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+  }
+
+  public setLanguage(lang: 'en' | 'bn') {
+    this.currentLang = lang;
+    if (this.greetingSprite) {
+      this.rebuildGreetingSprite(lang);
+    }
+  }
+
   public showWalkInCustomer(shirtColor: string) {
     if (this.walkInMeshParts) {
       this.walkInGroup.remove(this.walkInMeshParts.group);
     }
     const skin = SKIN_TONES[Math.floor(Math.random() * SKIN_TONES.length)];
     const rig = createPersonRig(shirtColor, '#1f2937', skin, true);
+    this.rebuildGreetingSprite(this.currentLang);
+    if (this.greetingSprite) {
+      this.greetingSprite.visible = true;
+      rig.group.add(this.greetingSprite);
+    }
     // Walk straight up from the sidewalk through the CENTER-LEFT doorway right behind the table!
     rig.group.position.set(DOOR_CENTER_X, TABLE_FLOOR_Y, -16.8);
     rig.group.rotation.y = 0;
@@ -1332,37 +1860,169 @@ export class StoreEnvironment {
 
   public dismissWalkInCustomer() {
     if (this.walkInMeshParts) {
+      if (this.greetingSprite) this.greetingSprite.visible = false;
       this.walkInState = 'leaving';
     }
   }
 
   /**
-   * Renders up to 4 queued waiting customers physically standing inside behind the right storefront window.
+   * Plays a crisp 3D handover animation: customer extends their phone, hands it off,
+   * and the animated phone travels either under the microscope ('microscope') or into
+   * the sliding right-side under-desk table drawer ('drawer').
    */
-  public syncWaitingQueue(customers: Array<{ id: string; shirtColor: string }>) {
+  public startHandoverAnimation(mode: 'microscope' | 'drawer', onComplete?: () => void) {
+    if (this.greetingSprite) this.greetingSprite.visible = false;
+    if (this.walkInMeshParts) {
+      this.walkInState = 'handing_over';
+      this.walkInMeshParts.leftArm.rotation.x = -1.35;
+      if (this.walkInMeshParts.heldPhone) {
+        this.walkInMeshParts.heldPhone.visible = false;
+      }
+    }
+
+    const start = CUSTOMER_HAND_POS.clone();
+    const points =
+      mode === 'microscope'
+        ? [
+            start,
+            new THREE.Vector3(-0.4, 2.9, -3.2),
+            new THREE.Vector3(0.15, 1.8, -0.8),
+            new THREE.Vector3(0.15, 0.36, 0.0),
+          ]
+        : [
+            start,
+            new THREE.Vector3(2.8, 3.0, -2.5),
+            new THREE.Vector3(7.4, 2.2, 2.6),
+            new THREE.Vector3(9.6, 0.1, 7.3),
+            new THREE.Vector3(9.6, -1.75, 7.5),
+          ];
+
+    this.handoverPhoneGroup.position.copy(start);
+    this.handoverPhoneGroup.rotation.set(0.2, 0.1, 0);
+    this.handoverPhoneGroup.visible = true;
+
+    if (mode === 'drawer') {
+      this.drawerTargetOpen = 1;
+    }
+
+    this.handoverAnim = {
+      mode,
+      t: 0,
+      duration: mode === 'microscope' ? 1.05 : 1.55,
+      points,
+      onComplete,
+      completed: false,
+    };
+  }
+
+  public setDrawerViewOpen(open: boolean) {
+    this.drawerManualOpen = open;
+    this.drawerTargetOpen = open ? 1 : 0;
+  }
+
+  private createDrawerTagSprite(name: string): THREE.Sprite {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(4, 4, 248, 56, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 26px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.slice(0, 12), 128, 32);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sp = new THREE.Sprite(mat);
+    sp.scale.set(1.55, 0.38, 1);
+    sp.renderOrder = 40;
+    return sp;
+  }
+
+  /**
+   * Renders up to 4 queued jobs:
+   * - Customers given 15m/30m (`seated: true`) physically sit on the colorful shop waiting chairs.
+   * - Customers given 1h/2h (`seated: false`) leave the shop and return later while their phone stays safely in the table drawer!
+   * - ALL queued phones appear with crisp 3D bodies, camera bumps, and name tags inside the right-side table drawer.
+   */
+  public syncWaitingQueue(
+    customers: Array<{ id: string; shirtColor: string; name?: string; seated?: boolean }>,
+  ) {
     const visible = customers.slice(0, 4);
-    const keepIds = new Set(visible.map((c) => c.id));
+    const seatedCustomers = visible.filter((c) => c.seated !== false);
+    const keepSeatedIds = new Set(seatedCustomers.map((c) => c.id));
 
     this.queuedRigs = this.queuedRigs.filter((qr) => {
-      if (!keepIds.has(qr.id)) {
+      if (!keepSeatedIds.has(qr.id)) {
         this.queueGroup.remove(qr.rig.group);
         return false;
       }
       return true;
     });
 
-    visible.forEach((c, idx) => {
+    seatedCustomers.forEach((c, idx) => {
       const existing = this.queuedRigs.find((q) => q.id === c.id);
       if (existing) {
         existing.slotIndex = idx;
       } else {
         const skin = SKIN_TONES[idx % SKIN_TONES.length];
-        const rig = createPersonRig(c.shirtColor, '#273241', skin, true);
-        rig.group.position.set(3.2 + idx * 2.75, TABLE_FLOOR_Y, -9.4);
-        rig.group.rotation.y = -0.35;
+        const rig = createPersonRig(c.shirtColor, '#273241', skin, false);
+        const cx = 4.2 + idx * 2.4;
+        // Sit nicely on colorful waiting chair cushion
+        rig.group.position.set(cx, TABLE_FLOOR_Y + 0.15, -9.35);
+        rig.group.rotation.y = 0;
+        rig.leftLeg.rotation.x = -1.35;
+        rig.rightLeg.rotation.x = -1.35;
+        rig.leftLeg.position.y = 0.85;
+        rig.rightLeg.position.y = 0.85;
+        rig.leftLeg.position.z = 0.42;
+        rig.rightLeg.position.z = 0.42;
         this.queueGroup.add(rig.group);
-        this.queuedRigs.push({ id: c.id, shirtColor: c.shirtColor, rig, slotIndex: idx });
+        this.queuedRigs.push({ id: c.id, shirtColor: c.shirtColor, rig, slotIndex: idx, seated: true });
       }
+    });
+
+    // Mirror ALL queued jobs (both seated & departed 1h/2h) as detailed labeled phones inside the right table drawer
+    while (this.drawerStoredPhonesGroup.children.length > 0) {
+      const ch = this.drawerStoredPhonesGroup.children[0];
+      this.drawerStoredPhonesGroup.remove(ch);
+    }
+    visible.forEach((c, idx) => {
+      const phoneUnit = new THREE.Group();
+      const chassis = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 0.14, 1.82),
+        new THREE.MeshStandardMaterial({ color: c.shirtColor, roughness: 0.3, metalness: 0.55 }),
+      );
+      const screen = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.82, 1.66),
+        new THREE.MeshBasicMaterial({ color: '#0f172a' }),
+      );
+      screen.rotation.x = -Math.PI / 2;
+      screen.position.y = 0.075;
+      const bump = new THREE.Mesh(
+        new THREE.BoxGeometry(0.32, 0.06, 0.32),
+        new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.25, metalness: 0.8 }),
+      );
+      bump.position.set(-0.24, 0.08, -0.58);
+      phoneUnit.add(chassis, screen, bump);
+
+      if (c.name) {
+        const tag = this.createDrawerTagSprite(c.name);
+        tag.position.set(0, 0.38, 0);
+        phoneUnit.add(tag);
+      }
+
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      phoneUnit.position.set(-1.05 + col * 2.1, 0.08, -0.65 + row * 1.45);
+      this.drawerStoredPhonesGroup.add(phoneUnit);
     });
   }
 
@@ -1406,8 +2066,15 @@ export class StoreEnvironment {
         cust.leftLeg.rotation.x = THREE.MathUtils.damp(cust.leftLeg.rotation.x, 0, 8, dt);
         cust.rightLeg.rotation.x = THREE.MathUtils.damp(cust.rightLeg.rotation.x, 0, 8, dt);
         cust.rightArm.rotation.z = -2.25 + Math.sin(elapsed * 4.6) * 0.25;
+      } else if (this.walkInState === 'handing_over') {
+        cust.group.rotation.y = THREE.MathUtils.damp(cust.group.rotation.y, 0.05, 8, dt);
+        cust.leftArm.rotation.x = THREE.MathUtils.damp(cust.leftArm.rotation.x, -1.35, 10, dt);
+        cust.rightArm.rotation.z = THREE.MathUtils.damp(cust.rightArm.rotation.z, 0, 8, dt);
+        cust.leftLeg.rotation.x = THREE.MathUtils.damp(cust.leftLeg.rotation.x, 0, 8, dt);
+        cust.rightLeg.rotation.x = THREE.MathUtils.damp(cust.rightLeg.rotation.x, 0, 8, dt);
       } else if (this.walkInState === 'leaving') {
         cust.rightArm.rotation.z = THREE.MathUtils.damp(cust.rightArm.rotation.z, 0, 8, dt);
+        cust.leftArm.rotation.x = THREE.MathUtils.damp(cust.leftArm.rotation.x, 0, 8, dt);
         if (p.z > -16.4) {
           p.z = Math.max(-16.4, p.z - dt * 4.6);
           cust.group.rotation.y = THREE.MathUtils.damp(cust.group.rotation.y, Math.PI, 7, dt);
@@ -1426,14 +2093,108 @@ export class StoreEnvironment {
       }
     }
 
-    // Smoothly space & gently animate queued waiting customers standing clearly inside shop
+    // Smoothly slide the top-right table drawer open/closed when storing a queued phone
+    if (this.rightTopDrawerGroup) {
+      this.drawerOpenT = THREE.MathUtils.damp(this.drawerOpenT, this.drawerTargetOpen, 6.5, dt);
+      this.rightTopDrawerGroup.position.z = this.drawerBaseZ + this.drawerOpenT * 2.85;
+    }
+
+    // Advance active customer-to-bench handover phone arc animation
+    if (this.handoverAnim) {
+      const a = this.handoverAnim;
+      a.t += dt / a.duration;
+      const u = Math.min(1, a.t);
+      const ease = u * u * (3 - 2 * u);
+      const segs = a.points.length - 1;
+      const scaled = ease * segs;
+      const idx = Math.min(segs - 1, Math.floor(scaled));
+      const localT = scaled - idx;
+      this.handoverPhoneGroup.position.lerpVectors(a.points[idx], a.points[idx + 1], localT);
+      this.handoverPhoneGroup.rotation.x = THREE.MathUtils.lerp(0.28, 0, ease);
+      this.handoverPhoneGroup.rotation.y = THREE.MathUtils.lerp(0.18, 0, ease);
+
+      if (u >= 1 && !a.completed) {
+        a.completed = true;
+        this.handoverPhoneGroup.visible = false;
+        this.walkInState = 'leaving';
+        if (a.mode === 'drawer' && !this.drawerManualOpen) {
+          this.drawerTargetOpen = 0;
+        }
+        const cb = a.onComplete;
+        this.handoverAnim = null;
+        cb?.();
+      }
+    }
+
+    // Drive colorful cars smoothly across both exterior road lanes
+    for (const car of this.cars) {
+      car.group.position.x += car.dir * car.speed * dt;
+      if (car.dir === 1 && car.group.position.x > 40) car.group.position.x = -40;
+      if (car.dir === -1 && car.group.position.x < -40) car.group.position.x = 40;
+    }
+
+    // Periodic Thief Snatch & Police Chase across sidewalk right outside storefront!
+    if (!this.chaseActive) {
+      this.chaseTimer -= dt;
+      if (this.chaseTimer <= 0) {
+        this.chaseActive = true;
+        this.chaseProgress = 0;
+        this.chaseGroup.visible = true;
+      }
+    } else {
+      this.chaseProgress += dt;
+      const p = this.chaseProgress;
+      const z = -17.6;
+      const victimX = -6.0 + Math.min(p, 2.2) * 1.6;
+      this.chaseVictim.group.position.set(victimX, TABLE_FLOOR_Y, z);
+      const thiefX = -24 + p * 7.8;
+      this.chaseThief.group.position.set(thiefX, TABLE_FLOOR_Y, z + 0.35);
+      const policeX = -30 + p * 7.95;
+      this.chasePolice.group.position.set(policeX, TABLE_FLOOR_Y, z + 0.25);
+
+      const snatched = thiefX >= victimX - 0.8;
+      if (!snatched) {
+        this.chaseLootBag.position.set(victimX + 0.8, TABLE_FLOOR_Y + 4.2, z + 0.6);
+      } else {
+        this.chaseLootBag.position.set(thiefX + 0.6, TABLE_FLOOR_Y + 4.6, z + 0.65);
+        // Victim raises hands in surprise after snatch
+        this.chaseVictim.leftArm.rotation.x = -2.4;
+        this.chaseVictim.rightArm.rotation.x = -2.4;
+      }
+
+      // Fast sprint swing for thief & police
+      const sp = Math.sin(elapsed * 16) * 0.72;
+      this.chaseThief.leftLeg.rotation.x = sp;
+      this.chaseThief.rightLeg.rotation.x = -sp;
+      this.chaseThief.leftArm.rotation.x = -sp * 0.9;
+      this.chaseThief.rightArm.rotation.x = sp * 0.9;
+
+      this.chasePolice.leftLeg.rotation.x = -sp;
+      this.chasePolice.rightLeg.rotation.x = sp;
+      this.chasePolice.leftArm.rotation.x = sp * 0.9;
+      this.chasePolice.rightArm.rotation.x = -sp * 0.9;
+
+      // Flash red/blue beacon lights on police officer
+      const flash = Math.floor(elapsed * 9) % 2 === 0;
+      this.chaseSirenRed.visible = flash;
+      this.chaseSirenBlue.visible = !flash;
+
+      if (policeX > 30) {
+        this.chaseActive = false;
+        this.chaseGroup.visible = false;
+        this.chaseVictim.leftArm.rotation.x = 0;
+        this.chaseVictim.rightArm.rotation.x = 0;
+        this.chaseTimer = 22 + Math.random() * 10;
+      }
+    }
+
+    // Gently animate seated waiting customers on the colorful shop chairs
     for (const qr of this.queuedRigs) {
-      const targetX = 3.2 + qr.slotIndex * 2.75;
-      const targetZ = -9.4 - (qr.slotIndex % 2) * 0.85;
+      const targetX = 4.2 + qr.slotIndex * 2.4;
       qr.rig.group.position.x = THREE.MathUtils.damp(qr.rig.group.position.x, targetX, 4, dt);
-      qr.rig.group.position.z = THREE.MathUtils.damp(qr.rig.group.position.z, targetZ, 4, dt);
-      qr.rig.group.rotation.y = THREE.MathUtils.damp(qr.rig.group.rotation.y, -0.35, 5, dt);
-      qr.rig.group.position.y = TABLE_FLOOR_Y + Math.sin(elapsed * 2.1 + qr.slotIndex) * 0.035;
+      qr.rig.group.position.z = THREE.MathUtils.damp(qr.rig.group.position.z, -9.35, 4, dt);
+      qr.rig.group.rotation.y = THREE.MathUtils.damp(qr.rig.group.rotation.y, 0, 5, dt);
+      qr.rig.group.position.y = TABLE_FLOOR_Y + 0.15 + Math.sin(elapsed * 1.9 + qr.slotIndex) * 0.03;
     }
   }
 
@@ -1448,6 +2209,7 @@ export class StoreEnvironment {
     this.oscTex.dispose();
     this.openSignTex?.dispose();
     this.openSignMat?.dispose();
+    this.greetingTex?.dispose();
     this.extraTextures.forEach((t) => t.dispose());
     this.extraTextures = [];
     this.floorMat.dispose();

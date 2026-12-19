@@ -1169,11 +1169,11 @@ const CUSTOMER_NAMES = [
 ];
 
 const CUSTOMER_GREETINGS = [
-  'Hi! Can you take a quick look at my phone?',
-  'Hey boss, this suddenly stopped working this morning.',
-  'Good day! My spare phone broke — think you can save it?',
-  'Excuse me, everyone said your shop fixes board issues!',
-  'Hello! Need this repaired whenever you have a minute.',
+  'Assalamu Alaikum! Can you take a quick look at my phone?',
+  'Assalamu Alaikum! This suddenly stopped working this morning.',
+  'Assalamu Alaikum! My spare phone broke — think you can save it?',
+  'Assalamu Alaikum! Everyone said your shop fixes board issues!',
+  'Assalamu Alaikum! Need this repaired whenever you have a minute.',
 ];
 
 const SHIRT_COLORS = [

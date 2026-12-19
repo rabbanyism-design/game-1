@@ -1,15 +1,17 @@
 import { Check, ChevronRight, X } from 'lucide-react';
+import type { Translations } from '../game/i18n';
 import type { HelpStep, ToolId } from '../game/types';
 
 interface HelpGuideProps {
   steps: HelpStep[];
   symptomClue: string;
+  t?: Translations;
   onSelectTool: (tool: ToolId) => void;
   onFocusTarget: () => void;
   onClose: () => void;
 }
 
-const TOOL_NAMES: Record<ToolId, string> = {
+const DEFAULT_TOOL_NAMES: Record<ToolId, string> = {
   inspect: 'Inspect',
   spudger: 'Spudger',
   dc_power: 'DC Power',
@@ -22,20 +24,26 @@ const TOOL_NAMES: Record<ToolId, string> = {
 export function HelpGuide({
   steps,
   symptomClue,
+  t,
   onSelectTool,
   onFocusTarget,
   onClose,
 }: HelpGuideProps) {
   const activeStep = steps.find((s) => !s.completed);
   const completedCount = steps.filter((s) => s.completed).length;
+  const toolLabel = (id: ToolId) => (t ? t.tools[id] : DEFAULT_TOOL_NAMES[id]);
 
   return (
     <aside className="w-[268px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-500/35 bg-[#0e141c]/95 p-3.5 shadow-2xl">
       <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-800">
         <div>
-          <h2 className="text-xs font-semibold text-amber-400">Step-by-Step Guide</h2>
+          <h2 className="text-xs font-semibold text-amber-400">
+            {t?.helpGuideTitle ?? 'Step-by-Step Guide'}
+          </h2>
           <p className="text-[11px] text-slate-400 tabular-nums">
-            {completedCount} of {steps.length} done · Perform each step yourself
+            {t
+              ? t.helpGuideProgress(completedCount, steps.length)
+              : `${completedCount} of ${steps.length} done · Perform each step yourself`}
           </p>
         </div>
         <button
@@ -87,7 +95,9 @@ export function HelpGuide({
             onClick={() => onSelectTool(activeStep.recommendedTool)}
             className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-amber-400 whitespace-nowrap"
           >
-            Use {TOOL_NAMES[activeStep.recommendedTool]}
+            {t
+              ? t.helpUseTool(toolLabel(activeStep.recommendedTool))
+              : `Use ${toolLabel(activeStep.recommendedTool)}`}
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
           <button
@@ -95,7 +105,7 @@ export function HelpGuide({
             onClick={onFocusTarget}
             className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap"
           >
-            Zoom
+            {t?.helpZoom ?? 'Zoom'}
           </button>
         </div>
       )}

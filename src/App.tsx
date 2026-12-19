@@ -11,6 +11,7 @@ import {
   Gauge,
   Glasses,
   HelpCircle,
+  Inbox,
   Layers,
   Lightbulb,
   LightbulbOff,
@@ -32,6 +33,7 @@ import {
   generateWalkInCustomer,
 } from './game/boards';
 import { benchAudio } from './game/audio';
+import { getTranslations, type Language } from './game/i18n';
 import { RepairSceneController, type SceneSyncState } from './game/scene';
 import { buildPowerFlowStages } from './game/powerFlow';
 import {
@@ -61,6 +63,7 @@ import type {
 } from './game/types';
 import { BoardSelector } from './components/BoardSelector';
 import { CompletionModal } from './components/CompletionModal';
+import { DrawerPanel } from './components/DrawerPanel';
 import { HelpGuide } from './components/HelpGuide';
 import { InstrumentPanel } from './components/InstrumentPanel';
 import { MicroscopeOverlay } from './components/MicroscopeOverlay';
@@ -74,6 +77,7 @@ const THEME_STORAGE_KEY = 'microlab_store_theme_v1';
 const GRAPHICS_STORAGE_KEY = 'gsm_fix_graphics_v1';
 const OPACITY_STORAGE_KEY = 'gsm_fix_ui_opacity_v1';
 const SHOP_OPEN_STORAGE_KEY = 'gsm_fix_shop_open_v1';
+const LANG_STORAGE_KEY = 'gsm_fix_lang_v1';
 
 const DEFAULT_STATS: RepairProgressStats = {
   completedRepairs: 0,
@@ -142,20 +146,30 @@ function loadShopOpen(): boolean {
   return true;
 }
 
-const STORE_THEMES: Array<{ id: StoreTheme; label: string }> = [
-  { id: 'sunlit_shop', label: 'Shop' },
-  { id: 'night_market', label: 'Stall' },
-  { id: 'mall_kiosk', label: 'Kiosk' },
+function loadLanguage(): Language {
+  try {
+    const raw = localStorage.getItem(LANG_STORAGE_KEY);
+    if (raw === 'bn' || raw === 'en') return raw;
+  } catch {
+    // ignore
+  }
+  return 'en';
+}
+
+const STORE_THEMES: Array<{ id: StoreTheme; labelKey: 'themeShop' | 'themeStall' | 'themeKiosk' }> = [
+  { id: 'sunlit_shop', labelKey: 'themeShop' },
+  { id: 'night_market', labelKey: 'themeStall' },
+  { id: 'mall_kiosk', labelKey: 'themeKiosk' },
 ];
 
-const TOOLS: Array<{ id: ToolId; label: string; icon: typeof Eye }> = [
-  { id: 'inspect', label: 'Inspect', icon: Eye },
-  { id: 'spudger', label: 'Shield', icon: Wrench },
-  { id: 'dc_power', label: 'DC Power', icon: Zap },
-  { id: 'multimeter', label: 'Meter', icon: Gauge },
-  { id: 'flux', label: 'Flux', icon: Droplets },
-  { id: 'hot_air', label: 'Hot Air', icon: Flame },
-  { id: 'tweezers', label: 'Tweezers', icon: Scissors },
+const TOOLS: Array<{ id: ToolId; icon: typeof Eye }> = [
+  { id: 'inspect', icon: Eye },
+  { id: 'spudger', icon: Wrench },
+  { id: 'dc_power', icon: Zap },
+  { id: 'multimeter', icon: Gauge },
+  { id: 'flux', icon: Droplets },
+  { id: 'hot_air', icon: Flame },
+  { id: 'tweezers', icon: Scissors },
 ];
 
 export default function App() {
@@ -193,11 +207,14 @@ export default function App() {
   const [heatingCompId, setHeatingCompId] = useState<string | null>(null);
 
   const [showHelp, setShowHelp] = useState(false);
+  const [drawerViewOpen, setDrawerViewOpen] = useState(false);
   const [showTicketModal, setShowTicketModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => loadGraphicsQuality());
   const [uiOpacity, setUiOpacity] = useState<number>(() => loadUiOpacity());
   const [shopOpen, setShopOpen] = useState<boolean>(() => loadShopOpen());
+  const [lang, setLang] = useState<Language>(() => loadLanguage());
+  const t = useMemo(() => getTranslations(lang), [lang]);
   const [upperLightOn, setUpperLightOn] = useState(true);
   const [powerFlowOn, setPowerFlowOn] = useState(false);
   const [powerFlowIndex, setPowerFlowIndex] = useState(0);
@@ -205,8 +222,8 @@ export default function App() {
   const [powerFlowPlaying, setPowerFlowPlaying] = useState(true);
   const [powerFlowCollapsed, setPowerFlowCollapsed] = useState(false);
 
-  // Full Phone Teardown & Exploded Assembly state
-  const [teardownVisible, setTeardownVisible] = useState(false);
+  // Full Phone Teardown & Exploded Assembly state (default: phone arrives CLOSED for teardown first)
+  const [teardownVisible, setTeardownVisible] = useState(true);
   const [teardownCollapsed, setTeardownCollapsed] = useState(false);
   const [teardownAutoRunning, setTeardownAutoRunning] = useState(false);
   const [removedLayers, setRemovedLayers] = useState<Record<AssemblyLayerId, boolean>>({
@@ -305,12 +322,34 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingCustomer === null, shopOpen]);
 
-  // Live 1-second timer for queued customer deadlines & 3D waiting line sync
+  const returnedToastRef = useRef<Set<string>>(new Set());
+
+  // Live 1-second timer for queued customer deadlines & 3D waiting line / drawer sync
   useEffect(() => {
     sceneRef.current?.syncWaitingQueue(
-      waitingCustomers.map((c) => ({ id: c.id, shirtColor: c.shirtColor })),
+      waitingCustomers.map((c) => ({
+        id: c.id,
+        shirtColor: c.shirtColor,
+        name: c.name,
+        seated: (c.promisedMinutes ?? 30) <= 30,
+      })),
     );
   }, [waitingCustomers]);
+
+  // Toast when a 1h/2h customer who left the shop returns after timer ends
+  useEffect(() => {
+    waitingCustomers.forEach((c) => {
+      if (
+        (c.promisedMinutes ?? 30) > 30 &&
+        c.deadlineAt &&
+        nowMs >= c.deadlineAt &&
+        !returnedToastRef.current.has(c.id)
+      ) {
+        returnedToastRef.current.add(c.id);
+        showToast(t.toastCustomerReturned(c.name));
+      }
+    });
+  }, [nowMs, showToast, t, waitingCustomers]);
 
   useEffect(() => {
     if (waitingCustomers.length === 0 && !ticket.deadlineAt) return;
@@ -399,10 +438,24 @@ export default function App() {
         setIncomingCustomer(null);
         sceneRef.current?.dismissWalkInCustomer();
       }
-      showToast(next ? 'Shop is now OPEN — walk-in customers welcome!' : 'Shop is now CLOSED — no new customers will enter.');
+      showToast(next ? t.toastShopOpen : t.toastShopClosed);
       return next;
     });
-  }, [incomingCustomer, showToast]);
+  }, [incomingCustomer, showToast, t.toastShopClosed, t.toastShopOpen]);
+
+  const handleToggleLanguage = useCallback(() => {
+    setLang((prev) => {
+      const next: Language = prev === 'en' ? 'bn' : 'en';
+      try {
+        localStorage.setItem(LANG_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      sceneRef.current?.setLanguage(next);
+      showToast(getTranslations(next).toastLangSwitched);
+      return next;
+    });
+  }, [showToast]);
 
   const stopTeardownTimer = useCallback(() => {
     if (teardownTimerRef.current !== null) {
@@ -437,7 +490,7 @@ export default function App() {
     const tick = () => {
       if (step >= sequence.length) {
         setTeardownAutoRunning(false);
-        showToast('Full phone opened! Click any part to inspect.');
+        showToast(t.toastTeardownOpened);
         return;
       }
       const id = sequence[step++];
@@ -446,7 +499,7 @@ export default function App() {
       teardownTimerRef.current = window.setTimeout(tick, 340);
     };
     tick();
-  }, [removedLayers, showToast, stopTeardownTimer]);
+  }, [removedLayers, showToast, stopTeardownTimer, t.toastTeardownOpened]);
 
   const handleAutoCloseTeardown = useCallback(() => {
     stopTeardownTimer();
@@ -458,7 +511,7 @@ export default function App() {
     const tick = () => {
       if (step >= sequence.length) {
         setTeardownAutoRunning(false);
-        showToast('Phone reassembled.');
+        showToast(t.toastTeardownClosed);
         return;
       }
       const id = sequence[step++];
@@ -467,16 +520,21 @@ export default function App() {
       teardownTimerRef.current = window.setTimeout(tick, 280);
     };
     tick();
-  }, [showToast, stopTeardownTimer]);
+  }, [showToast, stopTeardownTimer, t.toastTeardownClosed]);
 
-  const handleAssemblyPartClick = useCallback((info: AssemblyPartInfo) => {
-    setInspection({
-      title: info.name,
-      subtitle: info.category,
-      rail: 'Full Phone Teardown',
-      description: info.description,
-    });
-  }, []);
+  const handleAssemblyPartClick = useCallback(
+    (info: AssemblyPartInfo) => {
+      setTeardownVisible(true);
+      setTeardownCollapsed(false);
+      setInspection({
+        title: info.name,
+        subtitle: info.category,
+        rail: t.teardownTitle,
+        description: info.description,
+      });
+    },
+    [t.teardownTitle],
+  );
 
   // Dynamic Help Guide steps
   const helpSteps = useMemo<HelpStep[]>(() => {
@@ -509,12 +567,13 @@ export default function App() {
 
     const spareInfo = SPARE_PARTS_CATALOG.find((p) => p.type === targetComp.type);
 
+    const partLabel = `${spareInfo?.label ?? targetComp.type}${isPassive ? ` (${targetComp.pinCountLabel})` : ''}`;
+
     const list: HelpStep[] = [
       {
         id: 'step_dc',
-        title: 'Check DC Power draw',
-        instruction:
-          'Switch to DC Power and turn Output ON to observe idle current draw and symptom.',
+        title: t.helpSteps.dcTitle,
+        instruction: t.helpSteps.dcInst,
         recommendedTool: 'dc_power',
         highlightId: 'battery_conn',
         completed: testedDcPower || Boolean(isFixedAndReflowed),
@@ -524,8 +583,8 @@ export default function App() {
     if (needsShieldOff) {
       list.push({
         id: 'step_shield',
-        title: 'Remove EMI shield can',
-        instruction: `Switch to Shield tool and tap ${ticket.board.shield.label} to expose hidden parts.`,
+        title: t.helpSteps.shieldTitle,
+        instruction: t.helpSteps.shieldInst(ticket.board.shield.label),
         recommendedTool: 'spudger',
         highlightId: ticket.board.shield.id,
         completed: shieldRemoved || Boolean(isFixedAndReflowed),
@@ -534,8 +593,8 @@ export default function App() {
 
     list.push({
       id: 'step_probe',
-      title: `Probe ${probeLabel}`,
-      instruction: `Select Meter (${recModeLabel}) and tap ${probeLabel} directly to confirm the faulty ${targetComp.rail} reading.`,
+      title: t.helpSteps.probeTitle(probeLabel),
+      instruction: t.helpSteps.probeInst(recModeLabel, probeLabel, targetComp.rail),
       recommendedTool: 'multimeter',
       highlightId: probeHighlight,
       completed:
@@ -546,8 +605,8 @@ export default function App() {
 
     list.push({
       id: 'step_flux',
-      title: `Apply flux to ${targetComp.label}`,
-      instruction: `Select Flux and tap ${targetComp.name} (${targetComp.label}) to prepare pads.`,
+      title: t.helpSteps.fluxTitle(targetComp.label),
+      instruction: t.helpSteps.fluxInst(targetComp.name, targetComp.label),
       recommendedTool: 'flux',
       highlightId: targetComp.id,
       completed: Boolean(targetRt?.fluxApplied) || isRemoved || isPlaced || Boolean(isFixedAndReflowed),
@@ -555,8 +614,8 @@ export default function App() {
 
     list.push({
       id: 'step_remove',
-      title: `Hot-air remove ${targetComp.label}`,
-      instruction: `Set Hot Air to ~${targetComp.idealTemp}°C, then press & hold ${targetComp.label} until solder melts.`,
+      title: t.helpSteps.removeTitle(targetComp.label),
+      instruction: t.helpSteps.removeInst(targetComp.idealTemp, targetComp.label),
       recommendedTool: 'hot_air',
       highlightId: targetComp.id,
       completed: Boolean(isRemoved || isPlaced || isFixedAndReflowed),
@@ -564,8 +623,8 @@ export default function App() {
 
     list.push({
       id: 'step_place',
-      title: `Place ${spareInfo?.label ?? targetComp.type}`,
-      instruction: `Select Tweezers, pick ${spareInfo?.label ?? targetComp.type}${isPassive ? ` (${targetComp.pinCountLabel})` : ''}, and tap empty pads.`,
+      title: t.helpSteps.placeTitle(spareInfo?.label ?? targetComp.type),
+      instruction: t.helpSteps.placeInst(partLabel),
       recommendedTool: 'tweezers',
       highlightId: targetComp.id,
       completed: Boolean(isPlaced || isFixedAndReflowed),
@@ -573,8 +632,8 @@ export default function App() {
 
     list.push({
       id: 'step_reflow',
-      title: 'Reflow replacement part',
-      instruction: 'Hold Hot Air over the new part until the progress ring turns green.',
+      title: t.helpSteps.reflowTitle,
+      instruction: t.helpSteps.reflowInst,
       recommendedTool: 'hot_air',
       highlightId: targetComp.id,
       completed: Boolean(isFixedAndReflowed),
@@ -583,8 +642,8 @@ export default function App() {
     if (needsShieldOff) {
       list.push({
         id: 'step_reshield',
-        title: 'Reinstall EMI shield (optional)',
-        instruction: 'Use Shield tool to snap the metal cover back on for full payout.',
+        title: t.helpSteps.reshieldTitle,
+        instruction: t.helpSteps.reshieldInst,
         recommendedTool: 'spudger',
         highlightId: ticket.board.shield.id,
         completed: !shieldRemoved,
@@ -593,15 +652,15 @@ export default function App() {
 
     list.push({
       id: 'step_verify',
-      title: 'Test & Verify Boot',
-      instruction: 'Press "Test Boot" to verify the phone powers on and passes QA.',
+      title: t.helpSteps.verifyTitle,
+      instruction: t.helpSteps.verifyInst,
       recommendedTool: 'dc_power',
       highlightId: 'battery_conn',
       completed: Boolean(verificationResult?.passed),
     });
 
     return list;
-  }, [components, probedIds, shieldRemoved, testedDcPower, ticket, verificationResult]);
+  }, [components, probedIds, shieldRemoved, t, testedDcPower, ticket, verificationResult]);
 
   const currentHelpHighlight = useMemo(() => {
     if (!showHelp) return null;
@@ -1099,6 +1158,7 @@ export default function App() {
     sceneRef.current = controller;
     controller.setGraphicsQuality(graphicsQuality);
     controller.setShopOpen(shopOpen);
+    controller.setLanguage(lang);
     controller.loadTicket(stateRef.current.ticket, initialSync);
 
     return () => {
@@ -1179,6 +1239,19 @@ export default function App() {
     setSelectedSpare(null);
     setShowTicketModal(false);
     setCameraPreset('board');
+    // Every arriving customer phone starts CLOSED so the player performs teardown first
+    setRemovedLayers({
+      back_glass: false,
+      screws_brackets: false,
+      battery_wireless: false,
+      cameras_lidar: false,
+      biometrics_earpiece: false,
+      audio_haptics: false,
+      charging_antennas: false,
+      housing_frame: false,
+    });
+    setTeardownVisible(true);
+    setTeardownCollapsed(false);
     benchAudio.stopHotAir();
   }, []);
 
@@ -1191,20 +1264,48 @@ export default function App() {
 
   const handleAcceptWalkIn = useCallback(
     (cust: WalkInCustomer) => {
+      const fromIncoming = incomingCustomer?.id === cust.id;
       setIncomingCustomer(null);
       setWaitingCustomers((q) => q.filter((c) => c.id !== cust.id));
-      sceneRef.current?.dismissWalkInCustomer();
-      loadTicketIntoBench({
-        ...cust.ticket,
-        startedAt: Date.now(),
-        promisedMinutes: cust.promisedMinutes,
-        deadlineAt: cust.deadlineAt,
-        timeBonus: cust.timeBonus,
-      });
-      showToast(`Serving ${cust.name}'s ${cust.ticket.board.phoneName}.`);
+      if (drawerViewOpen) {
+        setDrawerViewOpen(false);
+        sceneRef.current?.setDrawerViewOpen(false);
+      }
+
+      const applyTicket = () => {
+        loadTicketIntoBench({
+          ...cust.ticket,
+          startedAt: Date.now(),
+          promisedMinutes: cust.promisedMinutes,
+          deadlineAt: cust.deadlineAt,
+          timeBonus: cust.timeBonus,
+        });
+      };
+
+      if (fromIncoming && sceneRef.current) {
+        showToast(t.toastServeAnim);
+        sceneRef.current.playCustomerHandover('microscope', applyTicket);
+      } else {
+        sceneRef.current?.dismissWalkInCustomer();
+        applyTicket();
+        showToast(`Serving ${cust.name}'s ${cust.ticket.board.phoneName}.`);
+      }
     },
-    [loadTicketIntoBench, showToast],
+    [drawerViewOpen, incomingCustomer?.id, loadTicketIntoBench, showToast, t.toastServeAnim],
   );
+
+  const handleToggleDrawer = useCallback(() => {
+    setDrawerViewOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setPowerFlowOn(false);
+        setTeardownVisible(false);
+        setShowHelp(false);
+      }
+      sceneRef.current?.setDrawerViewOpen(next);
+      return next;
+    });
+  }, []);
 
   const handleQueueWithTime = useCallback(
     (cust: WalkInCustomer, minutes: number, bonus: number) => {
@@ -1216,11 +1317,18 @@ export default function App() {
         timeBonus: bonus,
       };
       setIncomingCustomer(null);
-      setWaitingCustomers((q) => [...q, queuedCust]);
-      sceneRef.current?.dismissWalkInCustomer();
-      showToast(`${cust.name} queued (${minutes}m promise · +$${bonus} bonus).`);
+      const timeLabel = t.formatQueueTime(minutes);
+      showToast(t.toastDrawerAnim(timeLabel, cust.name));
+
+      if (sceneRef.current) {
+        sceneRef.current.playCustomerHandover('drawer', () => {
+          setWaitingCustomers((q) => [...q, queuedCust]);
+        });
+      } else {
+        setWaitingCustomers((q) => [...q, queuedCust]);
+      }
     },
-    [showToast],
+    [showToast, t],
   );
 
   const handleDismissWalkIn = useCallback(() => {
@@ -1383,10 +1491,10 @@ export default function App() {
 
   const cameraLabel =
     cameraPreset === 'board'
-      ? '3D Angle'
+      ? t.camAngle
       : cameraPreset === 'angle'
-        ? 'Shop View'
-        : 'Top View';
+        ? t.camShop
+        : t.camTop;
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0e1319] text-slate-100">
@@ -1398,33 +1506,36 @@ export default function App() {
         active={microscopeState.active}
         diving={microscopeState.diving}
         magnification={microscopeState.magnification}
+        scopeLabel={t.scopeLabel}
+        exitLabel={t.exitScope}
         onExit={() => {
           setCameraPreset('board');
           sceneRef.current?.exitMicroscopeView();
         }}
       />
 
-      {/* Top Bar with 3-Theme Store Switcher */}
-      <header className="hud-opacity pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b border-white/10 bg-[#0d1219]/92 px-3 py-2 sm:gap-4 sm:px-5 sm:py-2.5">
-        <div className="pointer-events-auto flex min-w-0 items-center gap-3 sm:gap-5">
-          <h1 className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-base">
-            GSM Fix Mobile Shop
+      {/* Compact Non-Overlapping Upper Menu Bar with EN / বাং Switch */}
+      <header className="hud-opacity pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b border-white/10 bg-[#0d1219]/92 px-2.5 py-1 sm:px-3.5">
+        <div className="dock-scroll pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto sm:gap-2">
+          <h1 className="font-display text-xs font-bold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-[13px]">
+            <span className="xl:hidden">{t.shopShort}</span>
+            <span className="hidden xl:inline">{t.shopTitle}</span>
           </h1>
 
           {/* 3-Option Local Store Theme Switcher */}
-          <div className="flex items-center gap-0.5 rounded-lg bg-slate-800/90 p-0.5 shrink-0">
-            {STORE_THEMES.map((t) => (
+          <div className="flex items-center gap-0.5 rounded-md bg-slate-800/90 p-0.5 shrink-0">
+            {STORE_THEMES.map((th) => (
               <button
-                key={t.id}
+                key={th.id}
                 type="button"
-                onClick={() => handleSelectTheme(t.id)}
-                className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  storeTheme === t.id
+                onClick={() => handleSelectTheme(th.id)}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 sm:px-2 sm:text-[11px] ${
+                  storeTheme === th.id
                     ? 'bg-amber-500 text-slate-950 font-semibold'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                {t.label}
+                {t[th.labelKey]}
               </button>
             ))}
           </div>
@@ -1433,29 +1544,40 @@ export default function App() {
           <button
             type="button"
             onClick={handleToggleShopOpen}
-            title={shopOpen ? 'Shop Open — click to close entrance' : 'Shop Closed — click to open entrance'}
-            className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-bold tracking-wide transition-colors whitespace-nowrap shrink-0 ${
+            title={shopOpen ? t.toastShopOpen : t.toastShopClosed}
+            className={`flex min-h-[26px] items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold tracking-wide transition-colors whitespace-nowrap shrink-0 sm:px-2 ${
               shopOpen
                 ? 'border-emerald-500/50 bg-emerald-950/70 text-emerald-300 hover:bg-emerald-900/70'
                 : 'border-red-500/50 bg-red-950/70 text-red-300 hover:bg-red-900/70'
             }`}
           >
             <span
-              className={`h-2 w-2 rounded-full ${shopOpen ? 'bg-emerald-400' : 'bg-red-400'}`}
+              className={`h-1.5 w-1.5 rounded-full ${shopOpen ? 'bg-emerald-400' : 'bg-red-400'}`}
             />
-            {shopOpen ? 'OPEN' : 'CLOSED'}
+            {shopOpen ? t.shopOpen : t.shopClosed}
           </button>
 
-          <div className="hidden items-center gap-2 text-xs text-slate-300 lg:flex truncate">
-            <span className="font-medium text-amber-400">{ticket.board.phoneName}</span>
-            <span aria-hidden="true" className="text-slate-600">·</span>
-            <span className="truncate">{ticket.fault.title}</span>
+          {/* Language Toggle (English / বাংলা) */}
+          <button
+            type="button"
+            onClick={handleToggleLanguage}
+            title={lang === 'en' ? 'Switch to Bangla (বাংলা)' : 'Switch to English'}
+            className={`flex min-h-[26px] items-center rounded-md border px-2 py-0.5 text-[10px] font-bold transition-colors whitespace-nowrap shrink-0 sm:text-[11px] ${
+              lang === 'bn'
+                ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
+                : 'border-slate-600 bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            {lang === 'en' ? 'বাংলা' : 'EN'}
+          </button>
+
+          <div className="hidden items-center gap-1.5 text-[11px] text-slate-300 2xl:flex truncate">
             <span aria-hidden="true" className="text-slate-600">·</span>
             <span className="font-mono tabular-nums text-emerald-400">${stats.totalEarned}</span>
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1 shrink-0 sm:gap-1.5">
+        <div className="pointer-events-auto flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -1465,59 +1587,74 @@ export default function App() {
                   setPowerFlowCollapsed(false);
                   setPowerFlowIndex(0);
                   setShowHelp(false);
+                  if (drawerViewOpen) {
+                    setDrawerViewOpen(false);
+                    sceneRef.current?.setDrawerViewOpen(false);
+                  }
                 }
                 return next;
               });
             }}
-            title="Learn how power flows until mobile boot"
-            className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2.5 ${
+            title={t.powerFlow}
+            className={`flex min-h-[28px] items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2 ${
               powerFlowOn
                 ? 'bg-cyan-400 text-slate-950'
                 : 'border border-cyan-500/45 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Power Flow</span>
+            <span className="hidden lg:inline">{t.powerFlow}</span>
           </button>
 
           <button
             type="button"
             onClick={handleToggleVr}
-            title="Enter immersive VR mode (Meta Quest 2)"
-            className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2.5 ${
+            title={vrActive ? t.exitVr : t.vr}
+            className={`flex min-h-[28px] items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2 ${
               vrActive
                 ? 'bg-sky-400 text-slate-950'
                 : 'border border-sky-500/45 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
             }`}
           >
             <Glasses className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{vrActive ? 'Exit VR' : 'VR'}</span>
+            <span className="hidden md:inline">{vrActive ? t.exitVr : t.vr}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setShowHelp((h) => !h)}
-            className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2.5 ${
+            onClick={() =>
+              setShowHelp((h) => {
+                const next = !h;
+                if (next && drawerViewOpen) {
+                  setDrawerViewOpen(false);
+                  sceneRef.current?.setDrawerViewOpen(false);
+                }
+                return next;
+              })
+            }
+            title={t.help}
+            className={`flex min-h-[28px] items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2 ${
               showHelp
                 ? 'bg-amber-500 text-slate-950'
                 : 'border border-slate-700 bg-slate-800/90 text-slate-100 hover:bg-slate-700'
             }`}
           >
             <HelpCircle className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Help</span>
+            <span className="hidden md:inline">{t.help}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowTicketModal(true)}
-            className="flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/90 px-2 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-2.5"
+            className="flex min-h-[28px] items-center gap-1 rounded-md border border-slate-700 bg-slate-800/90 px-1.5 py-1 text-[11px] font-medium text-slate-100 transition-colors hover:bg-slate-700 whitespace-nowrap shrink-0 sm:px-2"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">
-              Tickets{waitingCustomers.length > 0 ? ` (${waitingCustomers.length})` : ''}
+              {t.tickets}
+              {waitingCustomers.length > 0 ? ` (${waitingCustomers.length})` : ''}
             </span>
             <span className="sm:hidden">
-              {waitingCustomers.length > 0 ? `${waitingCustomers.length}` : 'New'}
+              {waitingCustomers.length > 0 ? `${waitingCustomers.length}` : t.newBtn}
             </span>
           </button>
 
@@ -1525,25 +1662,25 @@ export default function App() {
             type="button"
             onClick={toggleMute}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            className="hidden min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border border-slate-700 bg-slate-800/90 text-slate-200 transition-colors hover:bg-slate-700 shrink-0 sm:flex"
+            className="hidden min-h-[28px] min-w-[28px] items-center justify-center rounded-md border border-slate-700 bg-slate-800/90 text-slate-200 transition-colors hover:bg-slate-700 shrink-0 sm:flex"
           >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
 
           <button
             type="button"
             onClick={() => setShowSettings(true)}
-            title="Settings & Hostinger Deploy Pack"
-            aria-label="Settings and hosting guide"
-            className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border border-slate-700 bg-slate-800/90 text-slate-200 transition-colors hover:bg-slate-700 shrink-0"
+            title={t.settingsTitle}
+            aria-label={t.settingsTitle}
+            className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md border border-slate-700 bg-slate-800/90 text-slate-200 transition-colors hover:bg-slate-700 shrink-0"
           >
-            <Settings className="h-4 w-4" />
+            <Settings className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
 
       {/* Responsive HUD Overlay (all panels individually hideable for mobile clarity) */}
-      <div className="hud-opacity pointer-events-none fixed inset-x-3 top-13 z-20 flex flex-col gap-2 sm:inset-x-4 sm:top-16 sm:flex-row sm:items-start sm:justify-between">
+      <div className="hud-opacity pointer-events-none fixed inset-x-3 top-11 z-20 flex flex-col gap-2 sm:inset-x-4 sm:top-12 sm:flex-row sm:items-start sm:justify-between">
         {/* Left Column: Customer Symptom & Help Guide / Component Info */}
         <div className="flex flex-col items-start gap-2">
           {symptomHidden ? (
@@ -1553,7 +1690,7 @@ export default function App() {
               className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0e141c]/92 px-2.5 py-1 text-[11px] font-medium text-slate-200 shadow-lg hover:text-white"
             >
               <Eye className="h-3 w-3 text-amber-400" />
-              Job Info
+              {t.jobInfo}
             </button>
           ) : (
             <div className="pointer-events-auto max-w-[272px] rounded-xl border border-slate-700/75 bg-[#0e141c]/92 px-3 py-2 shadow-lg">
@@ -1575,8 +1712,11 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              <p className="mt-1 text-xs leading-snug text-slate-200">
-                {ticket.fault.customerSymptom}
+              <div className="mt-1 text-[11px] font-semibold text-amber-300">
+                {t.faults[ticket.fault.id]?.title ?? ticket.fault.title}
+              </div>
+              <p className="mt-0.5 text-xs leading-snug text-slate-200">
+                {t.faults[ticket.fault.id]?.customerSymptom ?? ticket.fault.customerSymptom}
               </p>
               {ticket.deadlineAt && (
                 <div
@@ -1586,10 +1726,13 @@ export default function App() {
                 >
                   <Clock className="h-3 w-3" />
                   {ticket.deadlineAt - nowMs <= 0
-                    ? 'Promised time passed'
-                    : `${Math.floor((ticket.deadlineAt - nowMs) / 60000)}:${String(
-                        Math.floor(((ticket.deadlineAt - nowMs) % 60000) / 1000),
-                      ).padStart(2, '0')} left (+$${ticket.timeBonus ?? 0})`}
+                    ? t.promisedTimePassed
+                    : t.leftBonus(
+                        `${Math.floor((ticket.deadlineAt - nowMs) / 60000)}:${String(
+                          Math.floor(((ticket.deadlineAt - nowMs) % 60000) / 1000),
+                        ).padStart(2, '0')}`,
+                        ticket.timeBonus ?? 0,
+                      )}
                 </div>
               )}
             </div>
@@ -1633,6 +1776,7 @@ export default function App() {
                 removedLayers={removedLayers}
                 autoRunning={teardownAutoRunning}
                 collapsed={teardownCollapsed}
+                t={t}
                 onToggleCollapse={() => setTeardownCollapsed((c) => !c)}
                 onToggleLayer={handleToggleTeardownLayer}
                 onAutoOpen={handleAutoOpenTeardown}
@@ -1645,11 +1789,24 @@ export default function App() {
             </div>
           )}
 
-          {showHelp && !powerFlowOn && !teardownVisible && (
+          {drawerViewOpen && (
+            <div className="pointer-events-auto">
+              <DrawerPanel
+                customers={waitingCustomers}
+                nowMs={nowMs}
+                t={t}
+                onServeFromDrawer={handleAcceptWalkIn}
+                onClose={handleToggleDrawer}
+              />
+            </div>
+          )}
+
+          {showHelp && !powerFlowOn && !teardownVisible && !drawerViewOpen && (
             <div className="pointer-events-auto">
               <HelpGuide
                 steps={helpSteps}
-                symptomClue={ticket.fault.hints.symptomClue}
+                symptomClue={t.faults[ticket.fault.id]?.symptomClue ?? ticket.fault.hints.symptomClue}
+                t={t}
                 onSelectTool={(nextTool) => {
                   setTool(nextTool);
                   setInstrumentCollapsed(false);
@@ -1718,6 +1875,8 @@ export default function App() {
             <div className="pointer-events-auto">
               <WalkInCard
                 customer={incomingCustomer}
+                lang={lang}
+                t={t}
                 collapsed={walkInCollapsed}
                 onToggleCollapse={() => setWalkInCollapsed((c) => !c)}
                 onSeeCustomer={() => handleCameraPreset('shop')}
@@ -1734,7 +1893,7 @@ export default function App() {
       {(toastMsg || hoverLabel) && (
         <div
           className={`pointer-events-none fixed left-1/2 z-20 -translate-x-1/2 ${
-            microscopeState.active ? 'top-24 sm:top-26' : 'top-14 sm:top-16'
+            microscopeState.active ? 'top-20 sm:top-22' : 'top-11 sm:top-12'
           }`}
         >
           <div className="rounded-lg border border-slate-700/80 bg-[#0e141c]/92 px-3 py-1.5 text-xs font-medium text-slate-100 shadow-lg whitespace-nowrap">
@@ -1753,12 +1912,12 @@ export default function App() {
           {dockCollapsed ? (
             <>
               <ChevronUp className="h-3.5 w-3.5" />
-              Show Tools
+              {t.showTools}
             </>
           ) : (
             <>
               <ChevronDown className="h-3.5 w-3.5" />
-              Hide Tools
+              {t.hideTools}
             </>
           )}
         </button>
@@ -1769,7 +1928,7 @@ export default function App() {
             {tool === 'tweezers' && (
               <div className="dock-scroll flex items-center gap-1.5 overflow-x-auto border-b border-slate-800 pb-2">
                 <span className="shrink-0 px-2 text-[11px] font-medium text-slate-400">
-                  Spares:
+                  {t.spares}
                 </span>
                 {SPARE_PARTS_CATALOG.map((part) => (
                   <button
@@ -1796,7 +1955,7 @@ export default function App() {
             {/* Main Tool Row + Camera Controls */}
             <div className="dock-scroll flex items-center justify-between gap-2 overflow-x-auto">
               <div className="flex items-center gap-1">
-                {TOOLS.map(({ id, label, icon: Icon }) => {
+                {TOOLS.map(({ id, icon: Icon }) => {
                   const active = tool === id;
                   return (
                     <button
@@ -1815,7 +1974,7 @@ export default function App() {
                       }`}
                     >
                       <Icon className="h-4 w-4" />
-                      <span className="whitespace-nowrap">{label}</span>
+                      <span className="whitespace-nowrap">{t.tools[id]}</span>
                     </button>
                   );
                 })}
@@ -1831,6 +1990,10 @@ export default function App() {
                         setTeardownCollapsed(false);
                         setShowHelp(false);
                         setPowerFlowOn(false);
+                        if (drawerViewOpen) {
+                          setDrawerViewOpen(false);
+                          sceneRef.current?.setDrawerViewOpen(false);
+                        }
                         sceneRef.current?.setAssemblyState(true, removedLayers, true);
                       } else {
                         stopTeardownTimer();
@@ -1838,7 +2001,7 @@ export default function App() {
                       return next;
                     });
                   }}
-                  title="Open/Close full phone teardown (manual & auto)"
+                  title={t.teardown}
                   className={`flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     teardownVisible
                       ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -1846,13 +2009,38 @@ export default function App() {
                   }`}
                 >
                   <Layers className="h-4 w-4" />
-                  <span className="hidden md:inline">Teardown</span>
+                  <span className="hidden md:inline">{t.teardown}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleDrawer}
+                  title={t.drawerTitle}
+                  className={`relative flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    drawerViewOpen
+                      ? 'bg-sky-400 text-slate-950 font-semibold'
+                      : 'bg-slate-800/70 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  <Inbox className="h-4 w-4" />
+                  <span className="hidden md:inline">{t.drawerBtn}</span>
+                  {waitingCustomers.length > 0 && (
+                    <span
+                      className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-bold tabular-nums leading-none ${
+                        drawerViewOpen
+                          ? 'bg-slate-950 text-sky-300'
+                          : 'bg-sky-500 text-slate-950'
+                      }`}
+                    >
+                      {waitingCustomers.length}
+                    </span>
+                  )}
                 </button>
 
                 <button
                   type="button"
                   onClick={handleToggleUpperLight}
-                  title={upperLightOn ? 'Turn OFF upper table LED light' : 'Turn ON upper table LED light'}
+                  title={upperLightOn ? t.lightOn : t.lightOff}
                   className={`flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     upperLightOn
                       ? 'bg-emerald-500/25 border border-emerald-400/60 text-emerald-200 font-semibold'
@@ -1864,13 +2052,13 @@ export default function App() {
                   ) : (
                     <LightbulbOff className="h-4 w-4" />
                   )}
-                  <span className="hidden md:inline">{upperLightOn ? 'Light' : 'Off'}</span>
+                  <span className="hidden md:inline">{upperLightOn ? t.lightOn : t.lightOff}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setThermalCamOn((v) => !v)}
-                  title="Thermal Camera"
+                  title={t.thermal}
                   className={`flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     thermalCamOn
                       ? 'bg-orange-500 text-slate-950 font-semibold'
@@ -1878,7 +2066,7 @@ export default function App() {
                   }`}
                 >
                   <Thermometer className="h-4 w-4" />
-                  <span className="hidden md:inline">Thermal</span>
+                  <span className="hidden md:inline">{t.thermal}</span>
                 </button>
 
                 <button
@@ -1892,7 +2080,7 @@ export default function App() {
                       sceneRef.current?.setCameraPreset('closeup');
                     }
                   }}
-                  title={microscopeState.active ? 'Exit microscope view' : 'Look through microscope'}
+                  title={t.scope}
                   className={`flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     microscopeState.active
                       ? 'bg-sky-400 text-slate-950 font-semibold'
@@ -1900,7 +2088,7 @@ export default function App() {
                   }`}
                 >
                   <Microscope className="h-4 w-4" />
-                  <span className="hidden md:inline">Scope</span>
+                  <span className="hidden md:inline">{t.scope}</span>
                 </button>
 
                 <button
@@ -1917,7 +2105,7 @@ export default function App() {
                   className="flex min-h-[44px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-500 whitespace-nowrap"
                 >
                   <Zap className="h-3.5 w-3.5" />
-                  <span>Test Boot</span>
+                  <span>{t.testBoot}</span>
                 </button>
               </div>
             </div>
