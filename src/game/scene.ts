@@ -271,7 +271,7 @@ export class RepairSceneController {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
-    this.controls.minDistance = 2.6;
+    this.controls.minDistance = 1.8;
     this.controls.maxDistance = 24;
     this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.minPolarAngle = 0.08;
@@ -1652,15 +1652,13 @@ export class RepairSceneController {
   private computeMagnification(): number {
     const dist = this.camera.position.distanceTo(this.controls.target);
     return Math.round(
-      THREE.MathUtils.clamp(THREE.MathUtils.mapLinear(dist, 2.6, 6.8, 45, 14), 14, 45),
+      THREE.MathUtils.clamp(THREE.MathUtils.mapLinear(dist, 1.8, 7.2, 50, 10), 10, 50),
     );
   }
 
   /**
-   * Two-phase optical transition: sweeps the camera up into the trinocular microscope's
-   * angled binocular eyepieces (0.25, 4.98, -3.03), plunges down the objective lens barrel
-   * (0.25, 2.95, -3.77), then settles tightly over the scaled PCB working target with the
-   * stereo microscope lens overlay active.
+   * Smoothly focuses closely over the target PCB point (>40x magnification)
+   * without any dive/pulse zoom effect.
    */
   public enterMicroscopeView(boardX = 0.0, boardZ = 0.0) {
     if (this.renderer.xr.isPresenting) return;
@@ -1668,44 +1666,19 @@ export class RepairSceneController {
     const wz = boardZ * PCB_SCALE;
     const wy = PCB_TOP_Y * PCB_SCALE + 0.04;
 
-    this.cameraTargetPos = null;
-    this.cameraTargetLook = null;
-    this.microscopeActive = true;
-    this.microscopeDiving = true;
-    this.microscopeCooldown = 0.9;
-    this.emitMicroscopeState(true, true, 24);
-
-    this.cameraQueue = [
-      {
-        // Step 1: Lean into the enlarged stereo binocular eyepieces
-        pos: new THREE.Vector3(0.25, 7.65, -0.1),
-        look: new THREE.Vector3(0.25, 5.35, -1.95),
-        speed: 10.5,
-        isDive: true,
-      },
-      {
-        // Step 2: Plunge down through the optical zoom barrel & LED ring light
-        pos: new THREE.Vector3(0.25, 3.85, -1.95),
-        look: new THREE.Vector3(wx, wy, wz - 0.05),
-        speed: 12.5,
-        isDive: true,
-      },
-      {
-        // Step 3: Emerge tightly above the compact PCB under microscope magnification
-        pos: new THREE.Vector3(wx + 0.18, 2.75, wz + 0.95),
-        look: new THREE.Vector3(wx, wy, wz),
-        speed: 9.5,
-        isDive: false,
-      },
-    ];
+    this.cameraQueue = [];
+    this.microscopeDiving = false;
+    this.microscopeCooldown = 0;
+    this.cameraTargetPos = new THREE.Vector3(wx + 0.16, 2.55, wz + 0.85);
+    this.cameraTargetLook = new THREE.Vector3(wx, wy, wz);
   }
 
   public exitMicroscopeView() {
     this.cameraQueue = [];
     this.microscopeActive = false;
     this.microscopeDiving = false;
-    this.microscopeCooldown = 1.1;
-    this.emitMicroscopeState(false, false, 1);
+    this.microscopeCooldown = 0;
+    this.emitMicroscopeState(false, false, 10);
     this.setCameraPreset('board', false);
   }
 
@@ -2027,9 +2000,10 @@ export class RepairSceneController {
         this.ticket.board.components.find((c) => c.id === focusId) ||
         this.ticket.board.components.find((c) => c.id === this.ticket!.faultyComponentId) ||
         this.ticket.board.components[0];
-      pos = new THREE.Vector3(comp.x * PCB_SCALE + 0.18, 2.75, comp.z * PCB_SCALE + 0.95);
+      pos = new THREE.Vector3(comp.x * PCB_SCALE + 0.16, 2.55, comp.z * PCB_SCALE + 0.85);
       look = new THREE.Vector3(comp.x * PCB_SCALE, PCB_TOP_Y * PCB_SCALE + 0.04, comp.z * PCB_SCALE);
       this.microscopeActive = true;
+      this.microscopeDiving = false;
       this.emitMicroscopeState(true, false, this.computeMagnification());
     } else {
       pos = new THREE.Vector3(0.25, 8.2, 5.8);
@@ -2432,20 +2406,15 @@ export class RepairSceneController {
         this.cameraTargetLook = null;
       }
     } else if (!this.renderer.xr.isPresenting) {
-      // Detect manual zoom-in (scroll wheel or mobile pinch) crossing closer than 6.2 units
-      const dist = this.camera.position.distanceTo(this.controls.target);
-      if (!this.microscopeActive && this.microscopeCooldown <= 0 && dist < 6.2) {
-        this.enterMicroscopeView(
-          this.controls.target.x / PCB_SCALE,
-          this.controls.target.z / PCB_SCALE,
-        );
-      } else if (this.microscopeActive && dist > 7.8) {
-        this.microscopeActive = false;
+      // Only show microscope overlay when manually zoomed in past 40x — no auto-dive animation
+      const mag = this.computeMagnification();
+      const shouldShow = mag > 40;
+      if (shouldShow !== this.microscopeActive || this.microscopeDiving) {
+        this.microscopeActive = shouldShow;
         this.microscopeDiving = false;
-        this.microscopeCooldown = 0.85;
-        this.emitMicroscopeState(false, false, 1);
+        this.emitMicroscopeState(shouldShow, false, mag);
       } else if (this.microscopeActive) {
-        this.emitMicroscopeState(true, false, this.computeMagnification());
+        this.emitMicroscopeState(true, false, mag);
       }
     }
 
