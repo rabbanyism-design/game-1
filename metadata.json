@@ -1,0 +1,6 @@
+{
+  "name": "MicroLab Repair",
+  "description": "3D mobile motherboard servicing and micro-soldering game with realistic diagnostics, multimeter probing, thermal imaging, and hot air rework.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
