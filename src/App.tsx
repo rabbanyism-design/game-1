@@ -14,6 +14,7 @@ import {
   Layers,
   Lightbulb,
   LightbulbOff,
+  Microscope,
   Plus,
   Scissors,
   Settings,
@@ -62,6 +63,7 @@ import { BoardSelector } from './components/BoardSelector';
 import { CompletionModal } from './components/CompletionModal';
 import { HelpGuide } from './components/HelpGuide';
 import { InstrumentPanel } from './components/InstrumentPanel';
+import { MicroscopeOverlay } from './components/MicroscopeOverlay';
 import { PowerFlowPanel } from './components/PowerFlowPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { TeardownPanel } from './components/TeardownPanel';
@@ -226,6 +228,11 @@ export default function App() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [muted, setMuted] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('board');
+  const [microscopeState, setMicroscopeState] = useState({
+    active: false,
+    diving: false,
+    magnification: 24,
+  });
   const [verificationResult, setVerificationResult] = useState<VerificationResult | null>(null);
   const [dcCurrent, setDcCurrent] = useState(0);
   const reflowLockRef = useRef<Set<string>>(new Set());
@@ -1086,6 +1093,7 @@ export default function App() {
         onHoverChange: (label) => setHoverLabel(label),
         onVrStateChange: (active) => setVrActive(active),
         onAssemblyPartClick: handleAssemblyPartClick,
+        onMicroscopeChange: (next) => setMicroscopeState(next),
       },
     );
     sceneRef.current = controller;
@@ -1384,6 +1392,17 @@ export default function App() {
     <div className="relative h-full w-full overflow-hidden bg-[#0e1319] text-slate-100">
       {/* Isolated full-viewport WebGL Canvas Mount */}
       <div ref={canvasMountRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Optical Stereo-Microscope Eyepiece Overlay (shown when zoomed in / diving through scope) */}
+      <MicroscopeOverlay
+        active={microscopeState.active}
+        diving={microscopeState.diving}
+        magnification={microscopeState.magnification}
+        onExit={() => {
+          setCameraPreset('board');
+          sceneRef.current?.exitMicroscopeView();
+        }}
+      />
 
       {/* Top Bar with 3-Theme Store Switcher */}
       <header className="hud-opacity pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b border-white/10 bg-[#0d1219]/92 px-3 py-2 sm:gap-4 sm:px-5 sm:py-2.5">
@@ -1711,9 +1730,13 @@ export default function App() {
         </div>
       </div>
 
-      {/* Subtle Hover Label / Action Toast */}
+      {/* Subtle Hover Label / Action Toast (shifted down slightly when Scope badge is active) */}
       {(toastMsg || hoverLabel) && (
-        <div className="pointer-events-none fixed left-1/2 top-14 z-20 -translate-x-1/2 sm:top-16">
+        <div
+          className={`pointer-events-none fixed left-1/2 z-20 -translate-x-1/2 ${
+            microscopeState.active ? 'top-24 sm:top-26' : 'top-14 sm:top-16'
+          }`}
+        >
           <div className="rounded-lg border border-slate-700/80 bg-[#0e141c]/92 px-3 py-1.5 text-xs font-medium text-slate-100 shadow-lg whitespace-nowrap">
             {toastMsg ?? hoverLabel}
           </div>
@@ -1856,6 +1879,28 @@ export default function App() {
                 >
                   <Thermometer className="h-4 w-4" />
                   <span className="hidden md:inline">Thermal</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (microscopeState.active) {
+                      setCameraPreset('board');
+                      sceneRef.current?.exitMicroscopeView();
+                    } else {
+                      setCameraPreset('closeup');
+                      sceneRef.current?.setCameraPreset('closeup');
+                    }
+                  }}
+                  title={microscopeState.active ? 'Exit microscope view' : 'Look through microscope'}
+                  className={`flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    microscopeState.active
+                      ? 'bg-sky-400 text-slate-950 font-semibold'
+                      : 'bg-slate-800/70 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  <Microscope className="h-4 w-4" />
+                  <span className="hidden md:inline">Scope</span>
                 </button>
 
                 <button

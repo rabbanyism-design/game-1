@@ -41,6 +41,7 @@ export interface SceneCallbacks {
   onHoverChange: (label: string | null) => void;
   onVrStateChange?: (active: boolean) => void;
   onAssemblyPartClick?: (info: AssemblyPartInfo) => void;
+  onMicroscopeChange?: (state: { active: boolean; diving: boolean; magnification: number }) => void;
 }
 
 export interface SceneSyncState {
@@ -95,6 +96,7 @@ const _vec3 = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _color = new THREE.Color();
 
+const PCB_SCALE = 0.72;
 const PCB_THICKNESS = 0.24;
 const PCB_TOP_Y = PCB_THICKNESS + 0.04;
 const TRAY_POS = new THREE.Vector3(5.35, 0.14, -1.6);
@@ -124,6 +126,7 @@ export class RepairSceneController {
   private storeEnv: StoreEnvironment;
   private ghostHand: GhostHandRig;
 
+  private pcbRootGroup = new THREE.Group();
   private boardGroup = new THREE.Group();
   private componentVisuals = new Map<string, ComponentVisual>();
   private testPointVisuals = new Map<string, TestPointVisual>();
@@ -160,9 +163,16 @@ export class RepairSceneController {
   private thermalBackdropMat: THREE.MeshBasicMaterial;
   private thermalTexture: THREE.CanvasTexture;
 
-  // Camera damping
+  // Camera damping & dive-through-microscope optical transition
   private cameraTargetPos: THREE.Vector3 | null = null;
   private cameraTargetLook: THREE.Vector3 | null = null;
+  private cameraQueue: Array<{ pos: THREE.Vector3; look: THREE.Vector3; speed: number; isDive?: boolean }> = [];
+  private microscopeActive = false;
+  private microscopeDiving = false;
+  private microscopeCooldown = 0;
+  private lastReportedMag = 0;
+  private lastReportedScopeActive = false;
+  private lastReportedScopeDiving = false;
 
   // Interaction
   private raycaster = new THREE.Raycaster();
@@ -256,15 +266,20 @@ export class RepairSceneController {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
-    this.controls.minDistance = 3.2;
+    this.controls.minDistance = 2.6;
     this.controls.maxDistance = 24;
     this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.minPolarAngle = 0.08;
-    this.controls.target.set(0.25, 0.25, -0.15);
+    this.controls.target.set(0.25, 0.2, -0.1);
     this.controls.update();
     this.controls.addEventListener('start', () => {
       this.cameraTargetPos = null;
       this.cameraTargetLook = null;
+      this.cameraQueue = [];
+      if (this.microscopeDiving) {
+        this.microscopeDiving = false;
+        this.emitMicroscopeState(this.microscopeActive, false, this.computeMagnification());
+      }
     });
 
     this.setupLighting();
@@ -298,19 +313,22 @@ export class RepairSceneController {
     thermalPlane.name = 'thermal_backdrop';
     this.scene.add(thermalPlane);
 
+    this.pcbRootGroup.scale.setScalar(PCB_SCALE);
+    this.scene.add(this.pcbRootGroup);
+
     this.hoverRing = this.createGuideRing('#38bdf8', 0.9);
     this.hoverRing.visible = false;
     this.scene.add(this.hoverRing);
 
     this.helpRing = this.createGuideRing('#f59e0b', 0.95);
     this.helpRing.visible = false;
-    this.scene.add(this.helpRing);
+    this.pcbRootGroup.add(this.helpRing);
 
     this.powerFlowGroup.visible = false;
-    this.scene.add(this.powerFlowGroup);
+    this.pcbRootGroup.add(this.powerFlowGroup);
 
-    this.scene.add(this.phoneAssembly.group);
-    this.scene.add(this.phoneAssembly.extraBoardChips);
+    this.pcbRootGroup.add(this.phoneAssembly.group);
+    this.pcbRootGroup.add(this.phoneAssembly.extraBoardChips);
 
     this.hotAirGlowMat = new THREE.MeshStandardMaterial({
       color: '#ff6b1a',
@@ -322,12 +340,12 @@ export class RepairSceneController {
 
     this.buildToolRigs();
 
-    // Translucent frosted-glass Ghost Hand rig
+    // Translucent frosted-glass Ghost Hand rig (world-space so it reaches outer table tool docks)
     this.ghostHand = new GhostHandRig();
     this.scene.add(this.ghostHand.group);
 
-    this.scene.add(this.boardGroup);
-    this.scene.add(this.alligatorGroup);
+    this.pcbRootGroup.add(this.boardGroup);
+    this.pcbRootGroup.add(this.alligatorGroup);
     this.alligatorGroup.visible = false;
 
     this.setupWebXR();
@@ -601,7 +619,7 @@ export class RepairSceneController {
 
     const shadowTex = createContactShadowTexture();
     const contactShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(9.6, 11.4),
+      new THREE.PlaneGeometry(7.2, 8.6),
       new THREE.MeshBasicMaterial({
         map: shadowTex,
         transparent: true,
@@ -662,7 +680,7 @@ export class RepairSceneController {
 
     this.probesGroup.add(this.redProbe, this.blackProbe);
     this.probesGroup.visible = false;
-    this.scene.add(this.probesGroup);
+    this.pcbRootGroup.add(this.probesGroup);
 
     // Hot Air Nozzle
     const barrel = new THREE.Mesh(
@@ -701,7 +719,7 @@ export class RepairSceneController {
     this.hotAirGroup.rotation.z = -0.3;
     this.hotAirGroup.rotation.x = 0.18;
     this.hotAirGroup.visible = false;
-    this.scene.add(this.hotAirGroup);
+    this.pcbRootGroup.add(this.hotAirGroup);
 
     const smokeTex = createContactShadowTexture();
     for (let i = 0; i < 18; i++) {
@@ -739,7 +757,7 @@ export class RepairSceneController {
     this.tweezersGroup.rotation.x = 0.35;
     this.tweezersGroup.rotation.z = -0.22;
     this.tweezersGroup.visible = false;
-    this.scene.add(this.tweezersGroup);
+    this.pcbRootGroup.add(this.tweezersGroup);
 
     // Flux Syringe
     const brushTip = new THREE.Mesh(
@@ -756,7 +774,7 @@ export class RepairSceneController {
     this.fluxBrushGroup.add(brushTip, syringe);
     this.fluxBrushGroup.rotation.z = -0.35;
     this.fluxBrushGroup.visible = false;
-    this.scene.add(this.fluxBrushGroup);
+    this.pcbRootGroup.add(this.fluxBrushGroup);
 
     // Metal Spudger
     const blade = new THREE.Mesh(
@@ -772,7 +790,7 @@ export class RepairSceneController {
     this.spudgerGroup.add(blade, spudHandle);
     this.spudgerGroup.rotation.x = 0.45;
     this.spudgerGroup.visible = false;
-    this.scene.add(this.spudgerGroup);
+    this.pcbRootGroup.add(this.spudgerGroup);
   }
 
   public setStoreTheme(theme: StoreTheme) {
@@ -1012,20 +1030,20 @@ export class RepairSceneController {
     const curveR = new THREE.CatmullRomCurve3([
       new THREE.Vector3(bx - 0.18, PCB_TOP_Y + 0.34, bz + 0.28),
       new THREE.Vector3(bx - 1.2, 0.9, bz - 1.2),
-      new THREE.Vector3(-5.2, 2.8, -5.6),
+      new THREE.Vector3(-5.2 / PCB_SCALE, 2.8 / PCB_SCALE, -5.6 / PCB_SCALE),
     ]);
     const wireR = new THREE.Mesh(
-      new THREE.TubeGeometry(curveR, 20, 0.04, 8, false),
+      new THREE.TubeGeometry(curveR, 20, 0.04 / PCB_SCALE, 8, false),
       new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.5 }),
     );
 
     const curveB = new THREE.CatmullRomCurve3([
       new THREE.Vector3(bx + 0.18, PCB_TOP_Y + 0.34, bz + 0.28),
       new THREE.Vector3(bx - 0.6, 0.9, bz - 1.1),
-      new THREE.Vector3(-4.6, 2.8, -5.6),
+      new THREE.Vector3(-4.6 / PCB_SCALE, 2.8 / PCB_SCALE, -5.6 / PCB_SCALE),
     ]);
     const wireB = new THREE.Mesh(
-      new THREE.TubeGeometry(curveB, 20, 0.04, 8, false),
+      new THREE.TubeGeometry(curveB, 20, 0.04 / PCB_SCALE, 8, false),
       new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.55 }),
     );
     this.alligatorGroup.add(redJaw, blackJaw, wireR, wireB);
@@ -1452,8 +1470,15 @@ export class RepairSceneController {
   ) {
     this.phoneAssembly.setState(visible, removedLayers);
     if (visible && focusExploded) {
-      this.cameraTargetPos = new THREE.Vector3(0.4, 15.8, 13.6);
-      this.cameraTargetLook = new THREE.Vector3(0.0, 1.4, -0.2);
+      this.cameraQueue = [];
+      if (this.microscopeActive || this.microscopeDiving) {
+        this.microscopeActive = false;
+        this.microscopeDiving = false;
+        this.microscopeCooldown = 0.85;
+        this.emitMicroscopeState(false, false, 1);
+      }
+      this.cameraTargetPos = new THREE.Vector3(0.3, 13.8, 11.4);
+      this.cameraTargetLook = new THREE.Vector3(0.0, 1.0, -0.15);
     }
   }
 
@@ -1467,9 +1492,82 @@ export class RepairSceneController {
     this.renderer.setSize(w, h);
   }
 
+  private emitMicroscopeState(active: boolean, diving: boolean, mag: number) {
+    if (
+      active === this.lastReportedScopeActive &&
+      diving === this.lastReportedScopeDiving &&
+      mag === this.lastReportedMag
+    ) {
+      return;
+    }
+    this.lastReportedScopeActive = active;
+    this.lastReportedScopeDiving = diving;
+    this.lastReportedMag = mag;
+    this.callbacks.onMicroscopeChange?.({ active, diving, magnification: mag });
+  }
+
+  private computeMagnification(): number {
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    return Math.round(
+      THREE.MathUtils.clamp(THREE.MathUtils.mapLinear(dist, 2.6, 6.8, 45, 14), 14, 45),
+    );
+  }
+
+  /**
+   * Two-phase optical transition: sweeps the camera up into the trinocular microscope's
+   * angled binocular eyepieces (0.25, 4.98, -3.03), plunges down the objective lens barrel
+   * (0.25, 2.95, -3.77), then settles tightly over the scaled PCB working target with the
+   * stereo microscope lens overlay active.
+   */
+  public enterMicroscopeView(boardX = 0.0, boardZ = 0.0) {
+    if (this.renderer.xr.isPresenting) return;
+    const wx = boardX * PCB_SCALE;
+    const wz = boardZ * PCB_SCALE;
+    const wy = PCB_TOP_Y * PCB_SCALE + 0.04;
+
+    this.cameraTargetPos = null;
+    this.cameraTargetLook = null;
+    this.microscopeActive = true;
+    this.microscopeDiving = true;
+    this.microscopeCooldown = 0.9;
+    this.emitMicroscopeState(true, true, 24);
+
+    this.cameraQueue = [
+      {
+        // Step 1: Lean into the stereo binocular eyepieces
+        pos: new THREE.Vector3(0.25, 5.55, -2.1),
+        look: new THREE.Vector3(0.25, 4.05, -3.65),
+        speed: 10.5,
+        isDive: true,
+      },
+      {
+        // Step 2: Plunge down through the optical zoom barrel & LED ring light
+        pos: new THREE.Vector3(0.25, 2.75, -3.75),
+        look: new THREE.Vector3(wx, wy, wz - 0.1),
+        speed: 12.5,
+        isDive: true,
+      },
+      {
+        // Step 3: Emerge right above the PCB work area under microscope magnification
+        pos: new THREE.Vector3(wx + 0.25, 4.0, wz + 1.45),
+        look: new THREE.Vector3(wx, wy, wz),
+        speed: 9.5,
+        isDive: false,
+      },
+    ];
+  }
+
+  public exitMicroscopeView() {
+    this.cameraQueue = [];
+    this.microscopeActive = false;
+    this.microscopeDiving = false;
+    this.microscopeCooldown = 1.1;
+    this.emitMicroscopeState(false, false, 1);
+    this.setCameraPreset('board', false);
+  }
+
   public focusBoardPoint(x: number, z: number) {
-    this.cameraTargetPos = new THREE.Vector3(x + 0.5, 6.2, z + 4.4);
-    this.cameraTargetLook = new THREE.Vector3(x, PCB_TOP_Y + 0.35, z);
+    this.enterMicroscopeView(x, z);
   }
 
   private clearPowerFlow() {
@@ -1746,6 +1844,24 @@ export class RepairSceneController {
   }
 
   public setCameraPreset(preset: CameraPreset, instant = false) {
+    this.cameraQueue = [];
+    if (preset === 'closeup' && this.ticket && !instant) {
+      const focusId = this.syncState.helpHighlightId;
+      const comp =
+        this.ticket.board.components.find((c) => c.id === focusId) ||
+        this.ticket.board.components.find((c) => c.id === this.ticket!.faultyComponentId) ||
+        this.ticket.board.components[0];
+      this.enterMicroscopeView(comp.x, comp.z);
+      return;
+    }
+
+    if (this.microscopeActive || this.microscopeDiving) {
+      this.microscopeActive = false;
+      this.microscopeDiving = false;
+      this.microscopeCooldown = 0.85;
+      this.emitMicroscopeState(false, false, 1);
+    }
+
     let pos: THREE.Vector3;
     let look: THREE.Vector3;
 
@@ -1753,26 +1869,28 @@ export class RepairSceneController {
       pos = new THREE.Vector3(0.0, 4.4, 13.8);
       look = new THREE.Vector3(-0.2, 0.35, -9.2);
     } else if (preset === 'board') {
-      pos = new THREE.Vector3(0.35, 11.4, 7.6);
-      look = new THREE.Vector3(0.35, 0.25, 0.0);
+      pos = new THREE.Vector3(0.3, 10.2, 6.9);
+      look = new THREE.Vector3(0.3, 0.2, 0.0);
     } else if (preset === 'angle') {
-      pos = new THREE.Vector3(6.8, 7.4, 8.6);
-      look = new THREE.Vector3(0.2, 0.25, -0.35);
+      pos = new THREE.Vector3(6.2, 6.9, 7.8);
+      look = new THREE.Vector3(0.2, 0.2, -0.3);
     } else if (preset === 'shield' && this.ticket) {
       const s = this.ticket.board.shield;
-      pos = new THREE.Vector3(s.x + 1.2, 5.4, s.z + 3.6);
-      look = new THREE.Vector3(s.x, 0.35, s.z);
+      pos = new THREE.Vector3(s.x * PCB_SCALE + 0.9, 4.8, s.z * PCB_SCALE + 2.8);
+      look = new THREE.Vector3(s.x * PCB_SCALE, 0.25, s.z * PCB_SCALE);
     } else if (preset === 'closeup' && this.ticket) {
       const focusId = this.syncState.helpHighlightId;
       const comp =
         this.ticket.board.components.find((c) => c.id === focusId) ||
         this.ticket.board.components.find((c) => c.id === this.ticket!.faultyComponentId) ||
         this.ticket.board.components[0];
-      pos = new THREE.Vector3(comp.x + 0.6, 4.3, comp.z + 2.8);
-      look = new THREE.Vector3(comp.x, 0.3, comp.z);
+      pos = new THREE.Vector3(comp.x * PCB_SCALE + 0.25, 4.0, comp.z * PCB_SCALE + 1.45);
+      look = new THREE.Vector3(comp.x * PCB_SCALE, PCB_TOP_Y * PCB_SCALE + 0.04, comp.z * PCB_SCALE);
+      this.microscopeActive = true;
+      this.emitMicroscopeState(true, false, this.computeMagnification());
     } else {
-      pos = new THREE.Vector3(0.35, 11.4, 7.6);
-      look = new THREE.Vector3(0.35, 0.25, 0.0);
+      pos = new THREE.Vector3(0.3, 10.2, 6.9);
+      look = new THREE.Vector3(0.3, 0.2, 0.0);
     }
 
     if (instant) {
@@ -1791,11 +1909,14 @@ export class RepairSceneController {
     this.probeTarget.set(x, PCB_TOP_Y + 0.06, z);
     this.probeAnimTimer = 1.15;
     this.probesGroup.visible = true;
+    const wx = x * PCB_SCALE;
+    const wz = z * PCB_SCALE;
+    const wy = PCB_TOP_Y * PCB_SCALE;
     this.ghostHand.playSequence(
       [
-        { x: x + 0.75, y: PCB_TOP_Y + 2.1, z: z + 1.15, pose: 'probe', duration: 0.18, opacity: 0.38 },
-        { x: x + 0.55, y: PCB_TOP_Y + 1.45, z: z + 0.95, pose: 'probe', duration: 0.58, opacity: 0.44 },
-        { x: x + 0.85, y: PCB_TOP_Y + 2.3, z: z + 1.25, pose: 'probe', duration: 0.32, opacity: 0.25 },
+        { x: wx + 0.55, y: wy + 1.65, z: wz + 0.85, pose: 'probe', duration: 0.18, opacity: 0.38 },
+        { x: wx + 0.4, y: wy + 1.15, z: wz + 0.72, pose: 'probe', duration: 0.58, opacity: 0.44 },
+        { x: wx + 0.65, y: wy + 1.85, z: wz + 0.95, pose: 'probe', duration: 0.32, opacity: 0.25 },
       ],
       true,
     );
@@ -1806,13 +1927,16 @@ export class RepairSceneController {
     this.tweezersTarget.set(x, PCB_TOP_Y + 0.25, z);
     this.tweezersAnimTimer = 0.72;
     this.tweezersGroup.visible = true;
+    const wx = x * PCB_SCALE;
+    const wz = z * PCB_SCALE;
+    const wy = PCB_TOP_Y * PCB_SCALE;
     this.ghostHand.playSequence(
       [
         { x: tray.x + 0.4, y: tray.y + 1.45, z: tray.z + 0.8, pose: 'pinch', duration: 0.2, opacity: 0.42 },
         { x: tray.x + 0.2, y: tray.y + 0.32, z: tray.z + 0.3, pose: 'pinch', duration: 0.22, opacity: 0.48 },
-        { x: x + 0.55, y: PCB_TOP_Y + 2.2, z: z + 1.0, pose: 'pinch', duration: 0.26, opacity: 0.42 },
-        { x: x + 0.45, y: PCB_TOP_Y + 1.38, z: z + 0.88, pose: 'pinch', duration: 0.24, opacity: 0.44 },
-        { x: x + 0.9, y: PCB_TOP_Y + 2.3, z: z + 1.2, pose: 'idle', duration: 0.24, opacity: 0.24 },
+        { x: wx + 0.42, y: wy + 1.7, z: wz + 0.75, pose: 'pinch', duration: 0.26, opacity: 0.42 },
+        { x: wx + 0.34, y: wy + 1.05, z: wz + 0.66, pose: 'pinch', duration: 0.24, opacity: 0.44 },
+        { x: wx + 0.7, y: wy + 1.85, z: wz + 0.92, pose: 'idle', duration: 0.24, opacity: 0.24 },
       ],
       true,
     );
@@ -1822,11 +1946,14 @@ export class RepairSceneController {
     this.fluxTarget.set(x, PCB_TOP_Y + 0.15, z);
     this.fluxAnimTimer = 0.58;
     this.fluxBrushGroup.visible = true;
+    const wx = x * PCB_SCALE;
+    const wz = z * PCB_SCALE;
+    const wy = PCB_TOP_Y * PCB_SCALE;
     this.ghostHand.playSequence(
       [
-        { x: x + 0.65, y: PCB_TOP_Y + 1.95, z: z + 1.0, pose: 'dab', duration: 0.16, opacity: 0.4 },
-        { x: x + 0.45, y: PCB_TOP_Y + 1.38, z: z + 0.86, pose: 'dab', duration: 0.36, opacity: 0.44 },
-        { x: x + 0.78, y: PCB_TOP_Y + 2.25, z: z + 1.15, pose: 'dab', duration: 0.22, opacity: 0.24 },
+        { x: wx + 0.48, y: wy + 1.55, z: wz + 0.78, pose: 'dab', duration: 0.16, opacity: 0.4 },
+        { x: wx + 0.34, y: wy + 1.08, z: wz + 0.64, pose: 'dab', duration: 0.36, opacity: 0.44 },
+        { x: wx + 0.6, y: wy + 1.78, z: wz + 0.88, pose: 'dab', duration: 0.22, opacity: 0.24 },
       ],
       true,
     );
@@ -1837,11 +1964,14 @@ export class RepairSceneController {
     this.spudgerGroup.visible = true;
     if (this.ticket) {
       const s = this.ticket.board.shield;
+      const sx = s.x * PCB_SCALE;
+      const sz = s.z * PCB_SCALE;
+      const wy = PCB_TOP_Y * PCB_SCALE;
       this.ghostHand.playSequence(
         [
-          { x: s.x - 0.1, y: PCB_TOP_Y + 1.9, z: s.z + 1.4, pose: 'pry', duration: 0.18, opacity: 0.4 },
-          { x: s.x - 0.25, y: PCB_TOP_Y + 1.35, z: s.z + 1.05, pose: 'pry', duration: 0.36, opacity: 0.45 },
-          { x: s.x + 0.65, y: PCB_TOP_Y + 2.55, z: s.z + 0.75, pose: 'pry', duration: 0.28, opacity: 0.28 },
+          { x: sx - 0.08, y: wy + 1.52, z: sz + 1.05, pose: 'pry', duration: 0.18, opacity: 0.4 },
+          { x: sx - 0.18, y: wy + 1.05, z: sz + 0.78, pose: 'pry', duration: 0.36, opacity: 0.45 },
+          { x: sx + 0.5, y: wy + 2.0, z: sz + 0.58, pose: 'pry', duration: 0.28, opacity: 0.28 },
         ],
         true,
       );
@@ -1851,12 +1981,15 @@ export class RepairSceneController {
   public triggerDcClipAnimation() {
     if (this.ticket) {
       const bc = this.ticket.board.batteryConn;
+      const bx = bc.x * PCB_SCALE;
+      const bz = bc.z * PCB_SCALE;
+      const wy = PCB_TOP_Y * PCB_SCALE;
       const psu = TOOL_DOCK_POSITIONS.dc_power;
       this.ghostHand.playSequence(
         [
           { x: psu.x + 0.5, y: psu.y + 0.4, z: psu.z + 0.8, pose: 'pinch', duration: 0.24, opacity: 0.4 },
-          { x: bc.x + 0.45, y: PCB_TOP_Y + 1.65, z: bc.z + 1.0, pose: 'pinch', duration: 0.3, opacity: 0.44 },
-          { x: bc.x + 0.35, y: PCB_TOP_Y + 1.32, z: bc.z + 0.85, pose: 'pinch', duration: 0.24, opacity: 0.32 },
+          { x: bx + 0.34, y: wy + 1.32, z: bz + 0.78, pose: 'pinch', duration: 0.3, opacity: 0.44 },
+          { x: bx + 0.26, y: wy + 1.05, z: bz + 0.65, pose: 'pinch', duration: 0.24, opacity: 0.32 },
         ],
         true,
       );
@@ -1956,8 +2089,8 @@ export class RepairSceneController {
         this.syncState.tool === 'hot_air' ? 'crosshair' : 'pointer';
 
       hits[0].object.getWorldPosition(_vec3);
-      this.hoverRing.position.set(_vec3.x, PCB_TOP_Y + 0.12, _vec3.z);
-      const scale = data.kind === 'shield' ? 2.6 : data.kind === 'testpoint' ? 0.65 : 1.05;
+      this.hoverRing.position.set(_vec3.x, PCB_TOP_Y * PCB_SCALE + 0.09, _vec3.z);
+      const scale = (data.kind === 'shield' ? 2.6 : data.kind === 'testpoint' ? 0.65 : 1.05) * PCB_SCALE;
       this.hoverRing.scale.setScalar(scale);
       this.hoverRing.visible = true;
     } else {
@@ -2126,7 +2259,25 @@ export class RepairSceneController {
     // Translucent Ghost Hand animation
     this.ghostHand.update(dt, elapsed);
 
-    if (this.cameraTargetPos && this.cameraTargetLook) {
+    // Cooldown before automatic scroll-zoom can re-enter microscope
+    if (this.microscopeCooldown > 0) this.microscopeCooldown = Math.max(0, this.microscopeCooldown - dt);
+
+    // Multi-waypoint optical dive-through-the-microscope animation
+    if (this.cameraQueue.length > 0) {
+      const wp = this.cameraQueue[0];
+      const k = 1 - Math.exp(-wp.speed * dt);
+      this.camera.position.lerp(wp.pos, k);
+      this.controls.target.lerp(wp.look, k);
+      if (
+        this.camera.position.distanceTo(wp.pos) < 0.22 &&
+        this.controls.target.distanceTo(wp.look) < 0.22
+      ) {
+        this.cameraQueue.shift();
+        const stillDiving = Boolean(this.cameraQueue[0]?.isDive);
+        this.microscopeDiving = stillDiving;
+        this.emitMicroscopeState(this.microscopeActive, stillDiving, this.computeMagnification());
+      }
+    } else if (this.cameraTargetPos && this.cameraTargetLook) {
       const k = 1 - Math.exp(-6.5 * dt);
       this.camera.position.lerp(this.cameraTargetPos, k);
       this.controls.target.lerp(this.cameraTargetLook, k);
@@ -2137,6 +2288,22 @@ export class RepairSceneController {
         this.cameraTargetPos = null;
         this.cameraTargetLook = null;
       }
+    } else if (!this.renderer.xr.isPresenting) {
+      // Detect manual zoom-in (scroll wheel or mobile pinch) crossing closer than 6.2 units
+      const dist = this.camera.position.distanceTo(this.controls.target);
+      if (!this.microscopeActive && this.microscopeCooldown <= 0 && dist < 6.2) {
+        this.enterMicroscopeView(
+          this.controls.target.x / PCB_SCALE,
+          this.controls.target.z / PCB_SCALE,
+        );
+      } else if (this.microscopeActive && dist > 7.8) {
+        this.microscopeActive = false;
+        this.microscopeDiving = false;
+        this.microscopeCooldown = 0.85;
+        this.emitMicroscopeState(false, false, 1);
+      } else if (this.microscopeActive) {
+        this.emitMicroscopeState(true, false, this.computeMagnification());
+      }
     }
 
     if (this.shieldGroup && this.ticket) {
@@ -2145,7 +2312,7 @@ export class RepairSceneController {
       const s = this.ticket.board.shield;
       const arc = Math.sin(this.shieldAnimT * Math.PI) * 2.25;
       _vec3.set(s.x, PCB_TOP_Y + 0.03, s.z);
-      _vec3B.set(TRAY_POS.x, 0.2, TRAY_POS.z - 0.35);
+      _vec3B.set(TRAY_POS.x / PCB_SCALE, 0.2 / PCB_SCALE, (TRAY_POS.z - 0.35) / PCB_SCALE);
       this.shieldGroup.position.lerpVectors(_vec3, _vec3B, this.shieldAnimT);
       this.shieldGroup.position.y += arc;
       this.shieldGroup.rotation.z = Math.sin(this.shieldAnimT * Math.PI) * 0.35;
@@ -2209,9 +2376,9 @@ export class RepairSceneController {
         this.ghostHand.setContinuousHold(
           true,
           'hold_nozzle',
-          vis.spec.x,
-          PCB_TOP_Y + 0.85,
-          vis.spec.z,
+          vis.spec.x * PCB_SCALE,
+          PCB_TOP_Y * PCB_SCALE + 0.65,
+          vis.spec.z * PCB_SCALE,
         );
 
         const tempNorm = THREE.MathUtils.clamp((this.syncState.hotAirTemp - 180) / 250, 0, 1);
@@ -2219,7 +2386,11 @@ export class RepairSceneController {
 
         const rt = this.syncState.components[this.activeHeatCompId];
         if (Math.random() < 0.45) {
-          _vec3B.set(vis.spec.x, PCB_TOP_Y + 0.18, vis.spec.z);
+          _vec3B.set(
+            vis.spec.x * PCB_SCALE,
+            PCB_TOP_Y * PCB_SCALE + 0.14,
+            vis.spec.z * PCB_SCALE,
+          );
           this.spawnSmokeParticle(_vec3B, Boolean(rt?.fluxApplied));
         }
       }
