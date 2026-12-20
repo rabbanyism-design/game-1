@@ -220,6 +220,7 @@ export const CUSTOMER_HAND_POS = new THREE.Vector3(-1.5, 2.2, -6.2);
 
 export const TOOL_DOCK_POSITIONS = {
   hot_air: new THREE.Vector3(-8.02, 1.25, -4.35),
+  soldering_iron: new THREE.Vector3(-7.95, 1.05, -1.0),
   multimeter: new THREE.Vector3(-9.35, 1.25, 1.35),
   flux: new THREE.Vector3(-7.85, 0.52, 1.85),
   spudger: new THREE.Vector3(-8.8, 0.95, 3.65),
@@ -358,6 +359,10 @@ export class StoreEnvironment {
   private dcPowerActive = false;
 
   private dockedHotAirGroup = new THREE.Group();
+  private dockedSolderingIronGroup = new THREE.Group();
+  private microscopeHeadMat!: THREE.MeshStandardMaterial;
+  private microscopeColor = '#e8edf2';
+  private customShopName = '';
   private upperLightOn = true;
   private upperLedMats: THREE.MeshStandardMaterial[] = [];
   private upperAccentMat: THREE.MeshStandardMaterial | null = null;
@@ -547,107 +552,183 @@ export class StoreEnvironment {
   }
 
   /**
-   * Trinocular stereo microscope mounted at front-center-back of the workstation table,
-   * arching gracefully over the rear edge of the ESD mat without obstructing clicking.
+   * Trinocular stereo microscope matching the reference workbench design:
+   * - Slate-grey digital base housing with glowing green status readout
+   * - Vertical chrome support pillar & rear focus slide column
+   * - Customizable-color binocular head housing + side knurled focus knobs
+   * - Black objective lens cylinder + LED ring light + cobalt-blue HDMI camera on top
+   * - Flanked by dual soldering iron stands with brass tip sponges & an anodized screwdriver rack
    */
   private buildMicroscope() {
     const scope = new THREE.Group();
-    scope.position.set(0.25, 0.0, -5.25);
-    scope.scale.setScalar(1.38);
+    scope.position.set(0.25, 0.0, -5.35);
+    scope.scale.setScalar(1.36);
 
     const darkMetal = new THREE.MeshStandardMaterial({
-      color: '#1e242e',
+      color: '#171c24',
       roughness: 0.42,
       metalness: 0.72,
     });
-    const whiteBody = new THREE.MeshStandardMaterial({
-      color: '#e2e8f0',
-      roughness: 0.38,
-      metalness: 0.15,
+    const baseSlate = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.45,
+      metalness: 0.45,
+    });
+    this.microscopeHeadMat = new THREE.MeshStandardMaterial({
+      color: this.microscopeColor,
+      roughness: 0.34,
+      metalness: 0.16,
     });
     const chrome = new THREE.MeshStandardMaterial({
       color: '#cbd5e1',
-      roughness: 0.18,
+      roughness: 0.16,
       metalness: 0.94,
     });
 
-    // Heavy flat base plate
-    const base = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.22, 1.85), darkMetal);
-    base.position.set(0, 0.11, 0);
+    // Compact grey digital base unit under microscope
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.62, 1.7), baseSlate);
+    base.position.set(0, 0.31, -0.05);
     base.castShadow = true;
     base.receiveShadow = true;
     scope.add(base);
 
-    // Vertical chrome pillar
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 4.9, 16), chrome);
-    pillar.position.set(0, 2.55, -0.35);
+    const baseReadout = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.15, 0.28),
+      new THREE.MeshBasicMaterial({ color: '#064e3b' }),
+    );
+    baseReadout.position.set(-0.2, 0.36, 0.81);
+    scope.add(baseReadout);
+
+    // Dual vertical rear columns (chrome main post + dark focus rail)
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 4.45, 16), chrome);
+    pillar.position.set(0.45, 2.52, -0.45);
     pillar.castShadow = true;
-    scope.add(pillar);
+    const rackPost = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 3.6, 14), darkMetal);
+    rackPost.position.set(-0.05, 2.15, -0.42);
+    scope.add(pillar, rackPost);
 
-    // Clamp collar
-    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.56, 0.72), darkMetal);
-    collar.position.set(0, 4.25, -0.35);
-    scope.add(collar);
-
-    // Horizontal boom arm reaching toward PCB mat
-    const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 2.55, 16), chrome);
-    boom.rotation.x = Math.PI / 2;
-    boom.position.set(0, 4.25, 0.9);
-    boom.castShadow = true;
-    scope.add(boom);
-
-    // Focus block + brass/black adjustment knobs
-    const focusBlock = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.95, 0.78), darkMetal);
-    focusBlock.position.set(0, 4.15, 2.1);
+    // Precision focus carriage + large knurled side adjustment knobs (matching photo)
+    const focusBlock = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.88, 0.82), this.microscopeHeadMat);
+    focusBlock.position.set(0, 3.45, 0.35);
+    focusBlock.castShadow = true;
     scope.add(focusBlock);
 
-    [-0.48, 0.48].forEach((kx) => {
-      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 16), darkMetal);
+    [-0.64, 0.64].forEach((kx) => {
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.24, 18), darkMetal);
       knob.rotation.z = Math.PI / 2;
-      knob.position.set(kx, 4.15, 2.1);
+      knob.position.set(kx, 3.45, 0.25);
       scope.add(knob);
     });
 
-    // Main optical pod / stereo zoom barrel
-    const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.44, 1.35, 20), whiteBody);
-    pod.position.set(0, 3.68, 2.38);
-    pod.castShadow = true;
-    scope.add(pod);
+    // Main optical body (wide tapered prism housing + lower objective turret)
+    const prismBody = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.88, 1.15), this.microscopeHeadMat);
+    prismBody.position.set(0, 3.48, 1.18);
+    prismBody.castShadow = true;
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.44, 0.85, 20), darkMetal);
+    turret.position.set(0, 2.75, 1.32);
+    turret.castShadow = true;
+    scope.add(prismBody, turret);
 
-    // Glowing LED ring light underneath objective lens
+    // Glowing LED ring light collar underneath objective lens
     const ledRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.46, 0.08, 12, 24),
+      new THREE.TorusGeometry(0.46, 0.075, 12, 24),
       new THREE.MeshBasicMaterial({ color: '#e0f2fe' }),
     );
     ledRing.rotation.x = Math.PI / 2;
-    ledRing.position.set(0, 2.95, 2.38);
+    ledRing.position.set(0, 2.28, 1.32);
     scope.add(ledRing);
 
-    // Angled twin binocular eyepieces tilted toward technician
+    // Twin angled binocular eyepieces (customizable collar + rubber eye cups)
     [-0.36, 0.36].forEach((ex) => {
-      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 1.15, 16), darkMetal);
-      tube.position.set(ex, 4.55, 2.75);
-      tube.rotation.x = 0.68;
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.92, 16), this.microscopeHeadMat);
+      tube.position.set(ex, 4.02, 1.72);
+      tube.rotation.x = 0.72;
       tube.castShadow = true;
       scope.add(tube);
 
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.17, 0.18, 14), whiteBody);
-      cup.position.set(ex, 4.98, 3.12);
-      cup.rotation.x = 0.68;
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.17, 0.36, 16), darkMetal);
+      cup.position.set(ex, 4.42, 2.08);
+      cup.rotation.x = 0.72;
       scope.add(cup);
     });
 
-    // Trinocular HDMI camera port on top
-    const camTower = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.85, 16), darkMetal);
-    camTower.position.set(0, 4.78, 2.12);
-    const camBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.62, 0.56, 0.56),
-      new THREE.MeshStandardMaterial({ color: '#0ea5e9', roughness: 0.4, metalness: 0.35 }),
+    // Top trinocular camera column + cobalt-blue anodized HDMI camera cube (as in photo)
+    const camCol = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.05, 16), darkMetal);
+    camCol.position.set(0, 4.35, 1.12);
+    const camCube = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.52, 0.64),
+      new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.32, metalness: 0.55 }),
     );
-    camBox.position.set(0, 5.38, 2.12);
-    scope.add(camTower, camBox);
+    camCube.position.set(0, 5.05, 1.12);
+    camCube.castShadow = true;
+    scope.add(camCol, camCube);
 
     this.group.add(scope);
+
+    // Left & Right Soldering Iron Stands flanking the microscope (as in reference photo)
+    [
+      { x: -3.45, z: -5.55, gripCol: '#0284c7', rotY: 0.22 },
+      { x: 4.15, z: -5.45, gripCol: '#0ea5e9', rotY: -0.25 },
+    ].forEach((st) => {
+      const holder = new THREE.Group();
+      holder.position.set(st.x, 0, st.z);
+      holder.rotation.y = st.rotY;
+
+      const tray = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.22, 1.45), darkMetal);
+      tray.position.y = 0.11;
+      tray.castShadow = true;
+      const sponge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.08, 0.72),
+        new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.88 }),
+      );
+      sponge.position.set(0, 0.24, 0.18);
+      const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.75, 12), darkMetal);
+      funnel.position.set(0, 0.48, -0.32);
+      funnel.rotation.x = 0.55;
+      const ironTip = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.055, 1.45, 10), chrome);
+      ironTip.position.set(0, 0.82, -0.05);
+      ironTip.rotation.x = 0.78;
+      const ironGrip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.1, 0.95, 12),
+        new THREE.MeshStandardMaterial({ color: st.gripCol, roughness: 0.45 }),
+      );
+      ironGrip.position.set(0, 1.38, 0.52);
+      ironGrip.rotation.x = 0.78;
+
+      holder.add(tray, sponge, funnel, ironTip, ironGrip);
+      this.group.add(holder);
+    });
+
+    // Precision Anodized Screwdriver Carousel Rack on upper-right edge beside mat (as in photo)
+    const rack = new THREE.Group();
+    rack.position.set(7.65, 0.0, -3.55);
+    rack.rotation.y = -0.18;
+    const rackBase = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.22, 1.2), darkMetal);
+    rackBase.position.y = 0.11;
+    rackBase.castShadow = true;
+    const rackTop = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.12, 1.1), darkMetal);
+    rackTop.position.y = 1.15;
+    [-1.12, 1.12].forEach((px) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.1, 10), chrome);
+      post.position.set(px, 0.62, 0);
+      rack.add(post);
+    });
+    const driverColors = ['#dc2626', '#0284c7', '#475569', '#0ea5e9', '#94a3b8'];
+    driverColors.forEach((col, i) => {
+      const dx = -0.84 + i * 0.42;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.03, 1.15, 8), chrome);
+      shaft.position.set(dx, 0.78, 0.15);
+      const handle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.095, 1.05, 12),
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.38, metalness: 0.45 }),
+      );
+      handle.position.set(dx, 1.72, 0.15);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.18, 12), darkMetal);
+      cap.position.set(dx, 2.28, 0.15);
+      rack.add(shaft, handle, cap);
+    });
+    rack.add(rackBase, rackTop);
+    this.group.add(rack);
   }
 
   /**
@@ -735,7 +816,8 @@ export class StoreEnvironment {
     );
     ironGrip.position.set(-7.95, 1.15, -0.62);
     ironGrip.rotation.x = -0.6;
-    this.group.add(solBox, solScreen, solDial, brassCup, ironStand, ironBarrel, ironGrip);
+    this.dockedSolderingIronGroup.add(ironBarrel, ironGrip);
+    this.group.add(solBox, solScreen, solDial, brassCup, ironStand, this.dockedSolderingIronGroup);
 
     // 3) Benchtop Digital Multimeter (front-left angled toward tech)
     const meterGroup = new THREE.Group();
@@ -1649,7 +1731,7 @@ export class StoreEnvironment {
 
     this.signTex?.dispose();
     this.signTex = createStoreSignTexture(
-      p.signTitle,
+      this.customShopName || p.signTitle,
       p.signSub,
       p.signBg,
       p.signText,
@@ -1660,12 +1742,28 @@ export class StoreEnvironment {
     this.signMat.needsUpdate = true;
   }
 
+  public setMicroscopeColor(hex: string) {
+    this.microscopeColor = hex;
+    if (this.microscopeHeadMat) {
+      this.microscopeHeadMat.color.set(hex);
+    }
+  }
+
+  public setShopName(name: string) {
+    this.customShopName = name.trim().toUpperCase();
+    this.applyTheme(this.currentTheme);
+  }
+
   public getTheme(): StoreTheme {
     return this.currentTheme;
   }
 
   public setHotAirWandDocked(docked: boolean) {
     this.dockedHotAirGroup.visible = docked;
+  }
+
+  public setSolderingIronDocked(docked: boolean) {
+    this.dockedSolderingIronGroup.visible = docked;
   }
 
   public updateLiveMonitors(params: {

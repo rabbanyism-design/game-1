@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GhostHandRig } from './ghostHand';
 import {
@@ -30,6 +31,7 @@ import type {
   ComponentRuntimeState,
   ComponentSpec,
   ComponentType,
+  CustomModelPartInfo,
   GraphicsQuality,
   StoreTheme,
   TestPointSpec,
@@ -43,6 +45,10 @@ export interface SceneCallbacks {
   onBatteryConnClick: () => void;
   onHotAirHeatTick: (compId: string, dt: number, tempC: number, airflowPct: number) => void;
   onHotAirStop: () => void;
+  onSolderingHeatTick?: (compId: string, dt: number, tempC: number) => void;
+  onSolderingStop?: () => void;
+  onRandomProblemClick?: () => void;
+  onCustomPartClick?: (partId: string, worldPos: { x: number; y: number; z: number }) => void;
   onHoverChange: (label: string | null) => void;
   onVrStateChange?: (active: boolean) => void;
   onAssemblyPartClick?: (info: AssemblyPartInfo) => void;
@@ -57,6 +63,7 @@ export interface SceneSyncState {
   thermalCamOn: boolean;
   hotAirTemp: number;
   hotAirFlow: number;
+  solderingTemp?: number;
   helpHighlightId: string | null;
   components: Record<string, ComponentRuntimeState>;
   dcCurrent?: number;
@@ -149,6 +156,8 @@ export class RepairSceneController {
 
   private hotAirGroup = new THREE.Group();
   private hotAirGlowMat: THREE.MeshStandardMaterial;
+  private solderingIronGroup = new THREE.Group();
+  private solderingGlowMat: THREE.MeshStandardMaterial;
   private smokeParticles: SmokeParticle[] = [];
 
   private tweezersGroup = new THREE.Group();
@@ -162,11 +171,35 @@ export class RepairSceneController {
   private spudgerGroup = new THREE.Group();
   private spudgerAnimTimer = 0;
 
-  // Guide rings & thermal backdrop
+  // Guide rings, thermal backdrop & left-corner mat button
   private hoverRing: THREE.Mesh;
   private helpRing: THREE.Mesh;
   private thermalBackdropMat: THREE.MeshBasicMaterial;
   private thermalTexture: THREE.CanvasTexture;
+  private matTex!: THREE.CanvasTexture;
+  private matMeshMat!: THREE.MeshStandardMaterial;
+  private matLipMat!: THREE.MeshStandardMaterial;
+  private randomBtnHitbox: THREE.Mesh | null = null;
+  private randomBtnCap: THREE.Mesh | null = null;
+  private randomBtnTex: THREE.CanvasTexture | null = null;
+  private randomBtnPressAnim = 0;
+
+  // Pro Uploaded .glb / .gltf Model state
+  private customModelGroup = new THREE.Group();
+  private customModelRoot: THREE.Object3D | null = null;
+  private customPartMap = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      worldCenter: THREE.Vector3;
+      hitObj: THREE.Object3D;
+      meshes: THREE.Mesh[];
+      thermalSprite: THREE.Sprite;
+    }
+  >();
+  private customModelResources: Array<{ dispose: () => void }> = [];
+  private hasCustomModel = false;
 
   // Camera damping & dive-through-microscope optical transition
   private cameraTargetPos: THREE.Vector3 | null = null;
@@ -185,6 +218,7 @@ export class RepairSceneController {
   private pointerDownPos = new THREE.Vector2();
   private isPointerDown = false;
   private activeHeatCompId: string | null = null;
+  private activeSolderCompId: string | null = null;
   private hoveredId: string | null = null;
   private lastHoverCheck = 0;
 
@@ -335,12 +369,22 @@ export class RepairSceneController {
     this.pcbRootGroup.add(this.phoneAssembly.group);
     this.pcbRootGroup.add(this.phoneAssembly.extraBoardChips);
 
+    this.scene.add(this.customModelGroup);
+
     this.hotAirGlowMat = new THREE.MeshStandardMaterial({
       color: '#ff6b1a',
       emissive: '#ff5200',
       emissiveIntensity: 0,
       roughness: 0.4,
       metalness: 0.2,
+    });
+
+    this.solderingGlowMat = new THREE.MeshStandardMaterial({
+      color: '#c27b48',
+      emissive: '#ff6a1a',
+      emissiveIntensity: 0,
+      roughness: 0.28,
+      metalness: 0.82,
     });
 
     this.buildToolRigs();
@@ -521,29 +565,218 @@ export class RepairSceneController {
   }
 
   private setupWorkbenchMat() {
-    const matTex = createESDMatTexture(this.maxAniso);
+    this.matTex = createESDMatTexture(this.maxAniso, '#cbd2d9');
+    this.matMeshMat = new THREE.MeshStandardMaterial({
+      map: this.matTex,
+      roughness: 0.86,
+      metalness: 0.02,
+    });
     const matGeo = new THREE.BoxGeometry(14.5, 0.08, 11.2);
-    const matMesh = new THREE.Mesh(
-      matGeo,
-      new THREE.MeshStandardMaterial({
-        map: matTex,
-        roughness: 0.88,
-        metalness: 0.02,
-      }),
-    );
+    const matMesh = new THREE.Mesh(matGeo, this.matMeshMat);
     matMesh.position.set(0.65, 0.04, 0);
     matMesh.receiveShadow = true;
     this.scene.add(matMesh);
 
-    const lipMat = new THREE.MeshStandardMaterial({
-      color: '#1e3547',
+    this.matLipMat = new THREE.MeshStandardMaterial({
+      color: '#cbd2d9',
       roughness: 0.85,
       metalness: 0.02,
     });
-    const topLip = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.14, 0.28), lipMat);
-    topLip.position.set(0.65, 0.07, -5.46);
+    const topLip = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.16, 0.24), this.matLipMat);
+    topLip.position.set(0.65, 0.08, -5.48);
     topLip.receiveShadow = true;
     this.scene.add(topLip);
+
+    // Raised silicone compartment walls along upper edge of the mat (as in reference photo)
+    const trayBackWall = new THREE.Mesh(new THREE.BoxGeometry(14.2, 0.18, 0.14), this.matLipMat);
+    trayBackWall.position.set(0.65, 0.11, -3.52);
+    const trayMidWall = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.16, 0.12), this.matLipMat);
+    trayMidWall.position.set(-0.25, 0.1, -4.45);
+    this.scene.add(trayBackWall, trayMidWall);
+    [-5.8, -3.2, -0.7, 1.8, 4.9].forEach((dx) => {
+      const div = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 1.95), this.matLipMat);
+      div.position.set(dx, 0.1, -4.5);
+      this.scene.add(div);
+    });
+
+    // Tools placed directly on the silicone work mat & side edge (matching reference photo)
+    const polishedSteel = new THREE.MeshStandardMaterial({
+      color: '#e2e8f0',
+      metalness: 0.94,
+      roughness: 0.18,
+    });
+    const goldBand = new THREE.MeshStandardMaterial({
+      color: '#eab308',
+      metalness: 0.88,
+      roughness: 0.24,
+    });
+    const placeDeskTweezers = (px: number, pz: number, rotY: number, withGoldCap = false) => {
+      const tg = new THREE.Group();
+      tg.position.set(px, 0.1, pz);
+      tg.rotation.y = rotY;
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.035, 1.75), polishedSteel);
+      legL.position.x = -0.045;
+      legL.rotation.y = -0.045;
+      const legR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.035, 1.75), polishedSteel);
+      legR.position.x = 0.045;
+      legR.rotation.y = 0.045;
+      tg.add(legL, legR);
+      if (withGoldCap) {
+        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.16, 10), goldBand);
+        collar.rotation.x = Math.PI / 2;
+        collar.position.z = -0.85;
+        tg.add(collar);
+      }
+      this.scene.add(tg);
+    };
+
+    // Left-of-board tweezers & curved scribe on mat
+    placeDeskTweezers(-4.45, 0.25, 0.62, false);
+    placeDeskTweezers(-3.55, 0.85, 0.56, true);
+    // Right-of-board tweezers & ESD tweezers on mat
+    placeDeskTweezers(2.35, 1.55, -0.52, false);
+    placeDeskTweezers(3.35, 2.25, -0.58, false);
+
+    // Mini precision tools resting inside upper-right compartment slot
+    const cubbyDriver = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 1.45, 10), polishedSteel);
+    cubbyDriver.rotation.z = Math.PI / 2;
+    cubbyDriver.rotation.y = 0.15;
+    cubbyDriver.position.set(3.45, 0.14, -4.05);
+    const cubbyTip = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.085, 0.085, 0.42, 10),
+      new THREE.MeshStandardMaterial({ color: '#10b981', roughness: 0.45 }),
+    );
+    cubbyTip.rotation.z = Math.PI / 2;
+    cubbyTip.rotation.y = 0.15;
+    cubbyTip.position.set(2.75, 0.14, -4.16);
+    this.scene.add(cubbyDriver, cubbyTip);
+
+    // Handheld digital multimeter + coiled red/black probe cables beside right corner of mat (as in photo)
+    const hhMeter = new THREE.Group();
+    hhMeter.position.set(8.65, 0.0, 2.85);
+    hhMeter.rotation.y = -0.36;
+    const hhHolster = new THREE.Mesh(
+      new THREE.BoxGeometry(1.45, 0.36, 2.45),
+      new THREE.MeshStandardMaterial({ color: '#1e242c', roughness: 0.62 }),
+    );
+    hhHolster.position.y = 0.18;
+    hhHolster.castShadow = true;
+    const hhFace = new THREE.Mesh(
+      new THREE.BoxGeometry(1.22, 0.06, 2.2),
+      new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45 }),
+    );
+    hhFace.position.y = 0.37;
+    const hhLcd = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.95, 0.56),
+      new THREE.MeshBasicMaterial({ color: '#0f2922' }),
+    );
+    hhLcd.rotation.x = -Math.PI / 2;
+    hhLcd.position.set(0, 0.41, -0.65);
+    const hhDial = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.38, 0.4, 0.12, 18),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4 }),
+    );
+    hhDial.position.set(0, 0.42, 0.12);
+    const hhRedJack = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.08, 10),
+      new THREE.MeshStandardMaterial({ color: '#ef4444' }),
+    );
+    hhRedJack.position.set(-0.34, 0.41, 0.85);
+    const hhBlkJack = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.08, 10),
+      new THREE.MeshStandardMaterial({ color: '#111827' }),
+    );
+    hhBlkJack.position.set(0.04, 0.41, 0.85);
+    const leadCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.34, 0.42, 0.92),
+      new THREE.Vector3(-0.5, 0.15, 1.55),
+      new THREE.Vector3(0.45, 0.1, 1.85),
+      new THREE.Vector3(0.95, 0.12, 1.1),
+    ]);
+    const redLead = new THREE.Mesh(
+      new THREE.TubeGeometry(leadCurve, 18, 0.032, 8, false),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.45 }),
+    );
+    hhMeter.add(hhHolster, hhFace, hhLcd, hhDial, hhRedJack, hhBlkJack, redLead);
+    this.scene.add(hhMeter);
+
+    // Table Mat Front-Left Corner Tactile "Click to make random problem" 3D Button
+    const randCanvas = document.createElement('canvas');
+    randCanvas.width = 512;
+    randCanvas.height = 200;
+    const rCtx = randCanvas.getContext('2d')!;
+    rCtx.fillStyle = '#0f172a';
+    rCtx.fillRect(0, 0, 512, 200);
+    rCtx.strokeStyle = '#f59e0b';
+    rCtx.lineWidth = 10;
+    rCtx.strokeRect(8, 8, 496, 184);
+
+    // Icon badge on left side of button
+    rCtx.fillStyle = '#f59e0b';
+    rCtx.beginPath();
+    rCtx.arc(78, 100, 50, 0, Math.PI * 2);
+    rCtx.fill();
+    rCtx.fillStyle = '#0f172a';
+    rCtx.beginPath();
+    rCtx.moveTo(86, 62);
+    rCtx.lineTo(54, 106);
+    rCtx.lineTo(78, 106);
+    rCtx.lineTo(68, 140);
+    rCtx.lineTo(104, 94);
+    rCtx.lineTo(80, 94);
+    rCtx.closePath();
+    rCtx.fill();
+
+    // Crisp icon text: "Click to make random problem"
+    rCtx.fillStyle = '#fef3c7';
+    rCtx.font = 'bold 34px "Plus Jakarta Sans", sans-serif';
+    rCtx.textAlign = 'left';
+    rCtx.textBaseline = 'middle';
+    rCtx.fillText('CLICK TO MAKE', 148, 74);
+    rCtx.fillStyle = '#fbbf24';
+    rCtx.font = 'bold 32px "Plus Jakarta Sans", sans-serif';
+    rCtx.fillText('RANDOM PROBLEM', 148, 126);
+
+    this.randomBtnTex = new THREE.CanvasTexture(randCanvas);
+    this.randomBtnTex.colorSpace = THREE.SRGBColorSpace;
+    this.randomBtnTex.anisotropy = this.maxAniso;
+
+    const btnBase = new THREE.Mesh(
+      new THREE.BoxGeometry(2.75, 0.14, 1.15),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.48, metalness: 0.3 }),
+    );
+    btnBase.position.set(-4.55, 0.15, 2.45);
+    btnBase.castShadow = true;
+    btnBase.receiveShadow = true;
+
+    const btnSideMat = new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.4 });
+    const btnTopMat = new THREE.MeshStandardMaterial({
+      map: this.randomBtnTex,
+      roughness: 0.35,
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.14,
+    });
+    this.randomBtnCap = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.1, 0.98), [
+      btnSideMat,
+      btnSideMat,
+      btnTopMat,
+      btnSideMat,
+      btnSideMat,
+      btnSideMat,
+    ]);
+    this.randomBtnCap.position.set(-4.55, 0.25, 2.45);
+
+    this.randomBtnHitbox = new THREE.Mesh(
+      new THREE.BoxGeometry(2.9, 0.65, 1.3),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    this.randomBtnHitbox.position.set(-4.55, 0.3, 2.45);
+    this.randomBtnHitbox.userData = {
+      kind: 'random_problem_btn',
+      id: 'random_problem_btn',
+      label: 'Click to make random problem',
+    };
+    this.scene.add(btnBase, this.randomBtnCap, this.randomBtnHitbox);
 
     // Brushed stainless steel magnetic parts tray
     const trayGroup = new THREE.Group();
@@ -796,6 +1029,40 @@ export class RepairSceneController {
     this.spudgerGroup.rotation.x = 0.45;
     this.spudgerGroup.visible = false;
     this.pcbRootGroup.add(this.spudgerGroup);
+
+    // Precision Soldering Iron Rig (blue ergonomic grip, stainless barrel, glowing copper tip + solder feed)
+    const ironTip = new THREE.Mesh(
+      new THREE.ConeGeometry(0.065, 0.42, 14),
+      this.solderingGlowMat,
+    );
+    ironTip.rotation.x = Math.PI;
+    ironTip.position.y = 0.21;
+    const ironSleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.075, 0.065, 1.1, 14),
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.94, roughness: 0.2 }),
+    );
+    ironSleeve.position.y = 0.95;
+    const ironCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.11, 0.24, 14),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55 }),
+    );
+    ironCollar.position.y = 1.62;
+    const ironHandle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.15, 0.13, 1.85, 16),
+      new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.48 }),
+    );
+    ironHandle.position.y = 2.65;
+    const solderWire = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.018, 1.35, 8),
+      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.96, roughness: 0.15 }),
+    );
+    solderWire.position.set(0.28, 0.62, 0.14);
+    solderWire.rotation.z = 0.42;
+    this.solderingIronGroup.add(ironTip, ironSleeve, ironCollar, ironHandle, solderWire);
+    this.solderingIronGroup.rotation.z = -0.38;
+    this.solderingIronGroup.rotation.x = 0.2;
+    this.solderingIronGroup.visible = false;
+    this.pcbRootGroup.add(this.solderingIronGroup);
   }
 
   public setStoreTheme(theme: StoreTheme) {
@@ -835,6 +1102,24 @@ export class RepairSceneController {
 
   public setLanguage(lang: 'en' | 'bn') {
     this.storeEnv.setLanguage(lang);
+  }
+
+  public setMatColor(hex: string) {
+    if (!this.matMeshMat) return;
+    const oldTex = this.matTex;
+    this.matTex = createESDMatTexture(this.maxAniso, hex);
+    this.matMeshMat.map = this.matTex;
+    this.matMeshMat.needsUpdate = true;
+    this.matLipMat?.color.set(hex);
+    oldTex?.dispose();
+  }
+
+  public setMicroscopeColor(hex: string) {
+    this.storeEnv.setMicroscopeColor(hex);
+  }
+
+  public setShopName(name: string) {
+    this.storeEnv.setShopName(name);
   }
 
   /**
@@ -1540,8 +1825,9 @@ export class RepairSceneController {
 
   public playToolGrabAnimation(tool: ToolId) {
     this.lastTool = tool;
-    // Physically undock the hot air wand from its left bench station while active
+    // Physically undock the hot air wand or soldering iron from its left bench station while active
     this.storeEnv.setHotAirWandDocked(tool !== 'hot_air');
+    this.storeEnv.setSolderingIronDocked(tool !== 'soldering_iron');
 
     if (tool === 'inspect') {
       return;
@@ -1549,6 +1835,7 @@ export class RepairSceneController {
 
     const poseMap: Record<Exclude<ToolId, 'inspect'>, 'hold_nozzle' | 'probe' | 'dab' | 'pry' | 'pinch'> = {
       hot_air: 'hold_nozzle',
+      soldering_iron: 'probe',
       multimeter: 'probe',
       flux: 'dab',
       spudger: 'pry',
@@ -1581,8 +1868,11 @@ export class RepairSceneController {
     if (state.tool !== 'hot_air' && this.activeHeatCompId) {
       this.stopActiveHeat();
     }
+    if (state.tool !== 'soldering_iron' && this.activeSolderCompId) {
+      this.stopActiveSolder();
+    }
     if (!this.renderer.xr.isPresenting) {
-      this.controls.enabled = !this.activeHeatCompId;
+      this.controls.enabled = !this.activeHeatCompId && !this.activeSolderCompId;
     }
     this.storeEnv.updateLiveMonitors({
       hotAirTemp: state.hotAirTemp,
@@ -1883,6 +2173,10 @@ export class RepairSceneController {
   }
 
   private updateVisualsFromState() {
+    if (this.hasCustomModel) {
+      this.alligatorGroup.visible = false;
+      return;
+    }
     if (!this.ticket) return;
     const { shieldRemoved, dcPowerOn, thermalCamOn, components } = this.syncState;
 
@@ -1961,6 +2255,10 @@ export class RepairSceneController {
 
   public setCameraPreset(preset: CameraPreset, instant = false) {
     this.cameraQueue = [];
+    if (preset === 'closeup' && this.hasCustomModel && !instant) {
+      this.enterMicroscopeView(0, 0);
+      return;
+    }
     if (preset === 'closeup' && this.ticket && !instant) {
       const focusId = this.syncState.helpHighlightId;
       const comp =
@@ -2113,8 +2411,324 @@ export class RepairSceneController {
     }
   }
 
+  public stopActiveSolder() {
+    if (this.activeSolderCompId) {
+      this.activeSolderCompId = null;
+      this.isPointerDown = false;
+      if (!this.renderer.xr.isPresenting) {
+        this.controls.enabled = true;
+      }
+      this.ghostHand.setContinuousHold(false, 'idle', 0, 0, 0);
+      this.callbacks.onSolderingStop?.();
+    }
+  }
+
+  public async loadCustomGltfFile(file: File): Promise<{
+    fileName: string;
+    meshCount: number;
+    parts: Array<{ id: string; name: string; worldPos: { x: number; y: number; z: number } }>;
+  }> {
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.glb') && !lower.endsWith('.gltf')) {
+      throw new Error('Please upload a .glb or .gltf 3D model file.');
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      throw new Error('File exceeds 50 MB limit.');
+    }
+
+    const buffer = await file.arrayBuffer();
+    const loader = new GLTFLoader();
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(
+        buffer,
+        '',
+        (res) => resolve(res),
+        (err) => reject(err instanceof Error ? err : new Error('Failed to parse 3D model.')),
+      );
+    });
+
+    this.clearCustomModel(false);
+
+    const root = gltf.scene;
+    const rawMeshes: THREE.Mesh[] = [];
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map((m) => {
+            const c = m.clone();
+            this.customModelResources.push(c);
+            return c;
+          });
+        } else if (mesh.material) {
+          const c = mesh.material.clone();
+          this.customModelResources.push(c);
+          mesh.material = c;
+        }
+        this.customModelResources.push(mesh.geometry);
+        rawMeshes.push(mesh);
+      }
+    });
+
+    if (rawMeshes.length === 0) {
+      throw new Error('No 3D meshes were found inside this file.');
+    }
+
+    // Center & scale model to fit comfortably on the mat directly under the microscope
+    const initBox = new THREE.Box3().setFromObject(root);
+    const initSize = initBox.getSize(new THREE.Vector3());
+    const maxDim = Math.max(initSize.x, initSize.y, initSize.z, 0.001);
+    const targetSpan = 3.4;
+    const scaleFactor = targetSpan / maxDim;
+    root.scale.multiplyScalar(scaleFactor);
+    root.updateMatrixWorld(true);
+
+    const scaledBox = new THREE.Box3().setFromObject(root);
+    const center = scaledBox.getCenter(new THREE.Vector3());
+    root.position.x -= center.x;
+    root.position.z -= center.z;
+    root.position.y += 0.11 - scaledBox.min.y;
+    root.updateMatrixWorld(true);
+
+    const finalBox = new THREE.Box3().setFromObject(root);
+    const finalCenter = finalBox.getCenter(new THREE.Vector3());
+    const finalSize = finalBox.getSize(new THREE.Vector3());
+
+    this.customModelRoot = root;
+    this.customModelGroup.add(root);
+    this.hasCustomModel = true;
+
+    // Hide built-in phone assembly & PCB while inspecting/repairing the uploaded model
+    this.boardGroup.visible = false;
+    this.phoneAssembly.group.visible = false;
+    this.phoneAssembly.extraBoardChips.visible = false;
+    this.alligatorGroup.visible = false;
+    this.powerFlowGroup.visible = false;
+    this.helpRing.visible = false;
+
+    // Extract clickable/repairable sub-parts (or create surface zones if single combined mesh)
+    const partsOut: Array<{ id: string; name: string; worldPos: { x: number; y: number; z: number } }> = [];
+
+    if (rawMeshes.length >= 2) {
+      const sorted = [...rawMeshes]
+        .map((mesh) => {
+          const b = new THREE.Box3().setFromObject(mesh);
+          const sz = b.getSize(new THREE.Vector3());
+          return { mesh, box: b, vol: sz.x * sz.y * sz.z + sz.length() };
+        })
+        .sort((a, b) => a.vol - b.vol);
+
+      const picked = sorted.slice(0, Math.min(12, sorted.length));
+      const pickedSet = new Set(picked.map((p) => p.mesh));
+
+      picked.forEach((entry, idx) => {
+        const id = `glb_part_${idx + 1}`;
+        const label = (entry.mesh.name || `Component #${idx + 1}`).replace(/_/g, ' ').slice(0, 40);
+        const wc = entry.box.getCenter(new THREE.Vector3());
+        entry.mesh.userData = { kind: 'custom_part', id, label };
+
+        const thermalSprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.thermalTexture,
+            transparent: true,
+            opacity: 0,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        thermalSprite.position.set(wc.x, Math.min(finalBox.max.y + 0.12, wc.y + 0.2), wc.z);
+        thermalSprite.scale.set(0.75, 0.75, 1);
+        thermalSprite.renderOrder = 30;
+        this.customModelGroup.add(thermalSprite);
+
+        this.customPartMap.set(id, {
+          id,
+          name: label,
+          worldCenter: wc,
+          hitObj: entry.mesh,
+          meshes: [entry.mesh],
+          thermalSprite,
+        });
+        partsOut.push({ id, name: label, worldPos: { x: wc.x, y: wc.y, z: wc.z } });
+      });
+
+      // Remaining outer housing meshes still remain inspectable via first part or generic mesh label
+      rawMeshes.forEach((m, idx) => {
+        if (!pickedSet.has(m)) {
+          const fallbackId = partsOut[0]?.id ?? `glb_mesh_${idx}`;
+          m.userData = {
+            kind: 'custom_part',
+            id: fallbackId,
+            label: (m.name || 'Chassis / Housing').replace(/_/g, ' ').slice(0, 40),
+          };
+        }
+      });
+    } else {
+      // Single merged mesh: allow clicking any part of the mesh and place 6 probe/repair pads across its top surface
+      const mainMesh = rawMeshes[0];
+      mainMesh.userData = {
+        kind: 'custom_part',
+        id: 'glb_part_1',
+        label: (mainMesh.name || '3D Assembly').replace(/_/g, ' ').slice(0, 40),
+      };
+      const offsets = [
+        [-0.25, -0.25, 'Power Rail Pad'],
+        [0.25, -0.25, 'PMIC Zone'],
+        [-0.25, 0.05, 'Charge Port Line'],
+        [0.25, 0.05, 'Display / Signal Pad'],
+        [-0.2, 0.28, 'Filter Cap Zone'],
+        [0.2, 0.28, 'Audio / RF Pad'],
+      ] as const;
+
+      offsets.forEach(([ox, oz, label], idx) => {
+        const id = `glb_part_${idx + 1}`;
+        const px = finalCenter.x + ox * finalSize.x;
+        const py = finalBox.max.y + 0.03;
+        const pz = finalCenter.z + oz * finalSize.z;
+        const hitGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.28, 14);
+        const hitbox = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false }));
+        hitbox.position.set(px, py, pz);
+        hitbox.userData = { kind: 'custom_part', id, label };
+        this.customModelGroup.add(hitbox);
+        this.customModelResources.push(hitGeo);
+
+        const thermalSprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.thermalTexture,
+            transparent: true,
+            opacity: 0,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        thermalSprite.position.set(px, py + 0.14, pz);
+        thermalSprite.scale.set(0.85, 0.85, 1);
+        thermalSprite.renderOrder = 30;
+        this.customModelGroup.add(thermalSprite);
+
+        this.customPartMap.set(id, {
+          id,
+          name: label,
+          worldCenter: new THREE.Vector3(px, py, pz),
+          hitObj: hitbox,
+          meshes: idx === 0 ? [mainMesh] : [],
+          thermalSprite,
+        });
+        partsOut.push({ id, name: label, worldPos: { x: px, y: py, z: pz } });
+      });
+    }
+
+    // Frame camera neatly directly under the microscope with full rotate + zoom freedom
+    this.cameraQueue = [];
+    this.microscopeActive = false;
+    this.microscopeDiving = false;
+    this.emitMicroscopeState(false, false, this.computeMagnification());
+    this.cameraTargetLook = new THREE.Vector3(finalCenter.x, finalCenter.y, finalCenter.z);
+    this.cameraTargetPos = new THREE.Vector3(
+      0.35,
+      Math.max(2.6, finalSize.y * 1.45 + 2.5),
+      Math.max(2.8, finalSize.z * 1.2 + 2.6),
+    );
+
+    return {
+      fileName: file.name,
+      meshCount: rawMeshes.length,
+      parts: partsOut,
+    };
+  }
+
+  public clearCustomModel(restorePreset = true) {
+    while (this.customModelGroup.children.length > 0) {
+      this.customModelGroup.remove(this.customModelGroup.children[0]);
+    }
+    this.customModelResources.forEach((res) => {
+      try {
+        res.dispose();
+      } catch {
+        // ignore
+      }
+    });
+    this.customModelResources = [];
+    this.customPartMap.clear();
+    this.customModelRoot = null;
+    this.hasCustomModel = false;
+
+    this.boardGroup.visible = true;
+    this.phoneAssembly.group.visible = true;
+    this.phoneAssembly.extraBoardChips.visible = true;
+
+    if (restorePreset) {
+      this.setCameraPreset('board', false);
+    }
+  }
+
+  public updateCustomPartVisuals(
+    parts: CustomModelPartInfo[],
+    thermalCamOn: boolean,
+    dcPowerOn: boolean,
+  ) {
+    if (!this.hasCustomModel) return;
+    const thermalPlane = this.scene.getObjectByName('thermal_backdrop');
+    if (thermalPlane) thermalPlane.visible = thermalCamOn;
+
+    parts.forEach((p) => {
+      const entry = this.customPartMap.get(p.id);
+      if (!entry) return;
+
+      const spMat = entry.thermalSprite.material as THREE.SpriteMaterial;
+      if (thermalCamOn) {
+        const hot = (p.isFaulty && dcPowerOn) || p.temperature > 60;
+        spMat.opacity = hot ? 0.92 : Math.max(0, (p.temperature - 40) / 300);
+      } else {
+        spMat.opacity = 0;
+      }
+
+      entry.meshes.forEach((m) => {
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        mats.forEach((mat) => {
+          const std = mat as THREE.MeshStandardMaterial;
+          if (!std || !std.emissive) return;
+          if (p.temperature > 110) {
+            std.emissive.set(p.meltProgress >= 0.98 ? '#10b981' : '#f97316');
+            std.emissiveIntensity = 0.65;
+          } else if (p.solderState === 'placed') {
+            std.emissive.set('#38bdf8');
+            std.emissiveIntensity = 0.45;
+          } else if (p.solderState === 'removed') {
+            std.emissive.set('#ef4444');
+            std.emissiveIntensity = 0.28;
+          } else if (p.isFaulty && dcPowerOn && thermalCamOn) {
+            std.emissive.set('#f59e0b');
+            std.emissiveIntensity = 0.55;
+          } else {
+            std.emissive.set('#000000');
+            std.emissiveIntensity = 0;
+          }
+        });
+      });
+    });
+  }
+
   private getRaycastTargets(): THREE.Object3D[] {
     const targets: THREE.Object3D[] = [];
+    if (this.randomBtnHitbox) {
+      targets.push(this.randomBtnHitbox);
+    }
+
+    if (this.hasCustomModel && this.customModelRoot) {
+      this.customPartMap.forEach((p) => {
+        targets.push(p.hitObj);
+      });
+      this.customModelRoot.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh && !targets.includes(obj)) {
+          targets.push(obj);
+        }
+      });
+      return targets;
+    }
+
     const { shieldRemoved, tool } = this.syncState;
 
     if (this.shieldHitbox && (!shieldRemoved || tool === 'spudger')) {
@@ -2167,21 +2781,46 @@ export class RepairSceneController {
     this.pointerDownPos.set(e.clientX, e.clientY);
     this.updatePointerNdc(e);
 
-    if (this.syncState.tool === 'hot_air' && this.ticket) {
+    const activeTool = this.syncState.tool;
+    if (activeTool === 'hot_air' || activeTool === 'soldering_iron') {
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-      const compHits = this.raycaster.intersectObjects(
-        Array.from(this.componentVisuals.values())
-          .filter((v) => !v.spec.underShield || this.syncState.shieldRemoved)
-          .map((v) => v.hitbox),
-        false,
-      );
-      if (compHits.length > 0) {
-        const compId = compHits[0].object.userData.id as string;
-        const rt = this.syncState.components[compId];
-        if (rt && rt.solderState !== 'removed') {
-          this.activeHeatCompId = compId;
-          this.controls.enabled = false;
+      let targetCompId: string | null = null;
+
+      if (this.hasCustomModel) {
+        const hits = this.raycaster.intersectObjects(
+          Array.from(this.customPartMap.values()).map((p) => p.hitObj),
+          false,
+        );
+        if (hits.length > 0 && hits[0].object.userData?.kind === 'custom_part') {
+          targetCompId = hits[0].object.userData.id as string;
         }
+      } else if (this.ticket) {
+        const allHits = this.raycaster.intersectObjects(this.getRaycastTargets(), false);
+        const firstKind = allHits[0]?.object.userData?.kind as string | undefined;
+        if (firstKind !== 'assembly_part') {
+          const compHits = this.raycaster.intersectObjects(
+            Array.from(this.componentVisuals.values())
+              .filter((v) => !v.spec.underShield || this.syncState.shieldRemoved)
+              .map((v) => v.hitbox),
+            false,
+          );
+          if (compHits.length > 0) {
+            const cid = compHits[0].object.userData.id as string;
+            const rt = this.syncState.components[cid];
+            if (rt && rt.solderState !== 'removed') {
+              targetCompId = cid;
+            }
+          }
+        }
+      }
+
+      if (targetCompId) {
+        if (activeTool === 'hot_air') {
+          this.activeHeatCompId = targetCompId;
+        } else {
+          this.activeSolderCompId = targetCompId;
+        }
+        this.controls.enabled = false;
       }
     }
   };
@@ -2191,7 +2830,7 @@ export class RepairSceneController {
     const now = performance.now();
     if (now - this.lastHoverCheck < 50) return;
     this.lastHoverCheck = now;
-    if (this.activeHeatCompId) return;
+    if (this.activeHeatCompId || this.activeSolderCompId) return;
 
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.getRaycastTargets(), false);
@@ -2203,13 +2842,20 @@ export class RepairSceneController {
         this.callbacks.onHoverChange(data.label);
       }
       this.renderer.domElement.style.cursor =
-        this.syncState.tool === 'hot_air' ? 'crosshair' : 'pointer';
+        this.syncState.tool === 'hot_air' || this.syncState.tool === 'soldering_iron'
+          ? 'crosshair'
+          : 'pointer';
 
-      hits[0].object.getWorldPosition(_vec3);
-      this.hoverRing.position.set(_vec3.x, PCB_TOP_Y * PCB_SCALE + 0.09, _vec3.z);
-      const scale = (data.kind === 'shield' ? 2.6 : data.kind === 'testpoint' ? 0.65 : 1.05) * PCB_SCALE;
-      this.hoverRing.scale.setScalar(scale);
-      this.hoverRing.visible = true;
+      if (data.kind === 'random_problem_btn') {
+        this.hoverRing.visible = false;
+      } else {
+        hits[0].object.getWorldPosition(_vec3);
+        const yPos = this.hasCustomModel ? _vec3.y + 0.08 : PCB_TOP_Y * PCB_SCALE + 0.09;
+        this.hoverRing.position.set(_vec3.x, yPos, _vec3.z);
+        const scale = (data.kind === 'shield' ? 2.6 : data.kind === 'testpoint' ? 0.65 : 1.05) * PCB_SCALE;
+        this.hoverRing.scale.setScalar(scale);
+        this.hoverRing.visible = true;
+      }
     } else {
       if (this.hoveredId !== null) {
         this.hoveredId = null;
@@ -2226,6 +2872,12 @@ export class RepairSceneController {
       this.controls.enabled = true;
       this.ghostHand.setContinuousHold(false, 'idle', 0, 0, 0);
       this.callbacks.onHotAirStop();
+    }
+    if (this.activeSolderCompId) {
+      this.activeSolderCompId = null;
+      this.controls.enabled = true;
+      this.ghostHand.setContinuousHold(false, 'idle', 0, 0, 0);
+      this.callbacks.onSolderingStop?.();
     }
 
     if (!this.isPointerDown) return;
@@ -2244,6 +2896,17 @@ export class RepairSceneController {
     if (hits.length === 0) return;
 
     const data = hits[0].object.userData as { kind: string; id: string };
+    if (data.kind === 'random_problem_btn') {
+      this.randomBtnPressAnim = 1;
+      this.callbacks.onRandomProblemClick?.();
+      return;
+    }
+    if (data.kind === 'custom_part') {
+      const part = this.customPartMap.get(data.id);
+      const pos = part ? part.worldCenter : hits[0].point;
+      this.callbacks.onCustomPartClick?.(data.id, { x: pos.x, y: pos.y, z: pos.z });
+      return;
+    }
     if (data.kind === 'shield') {
       this.callbacks.onShieldClick();
     } else if (data.kind === 'battery') {
@@ -2471,6 +3134,7 @@ export class RepairSceneController {
 
     if (this.activeHeatCompId) {
       const vis = this.componentVisuals.get(this.activeHeatCompId);
+      const customVis = this.hasCustomModel ? this.customPartMap.get(this.activeHeatCompId) : undefined;
       if (vis) {
         this.callbacks.onHotAirHeatTick(
           this.activeHeatCompId,
@@ -2505,6 +3169,34 @@ export class RepairSceneController {
           );
           this.spawnSmokeParticle(_vec3B, Boolean(rt?.fluxApplied));
         }
+      } else if (customVis) {
+        this.callbacks.onHotAirHeatTick(
+          this.activeHeatCompId,
+          dt,
+          this.syncState.hotAirTemp,
+          this.syncState.hotAirFlow,
+        );
+        this.hotAirGroup.visible = true;
+        const swirlX = Math.cos(elapsed * 6.5) * 0.16;
+        const swirlZ = Math.sin(elapsed * 6.5) * 0.16;
+        _vec3.set(
+          customVis.worldCenter.x / PCB_SCALE + swirlX,
+          customVis.worldCenter.y / PCB_SCALE + 0.95,
+          customVis.worldCenter.z / PCB_SCALE + swirlZ,
+        );
+        this.hotAirGroup.position.lerp(_vec3, 1 - Math.exp(-16 * dt));
+        this.ghostHand.setContinuousHold(
+          true,
+          'hold_nozzle',
+          customVis.worldCenter.x,
+          customVis.worldCenter.y + 0.6,
+          customVis.worldCenter.z,
+        );
+        const tempNorm = THREE.MathUtils.clamp((this.syncState.hotAirTemp - 180) / 250, 0, 1);
+        this.hotAirGlowMat.emissiveIntensity = 0.8 + tempNorm * 3.8;
+        if (Math.random() < 0.42) {
+          this.spawnSmokeParticle(customVis.worldCenter, true);
+        }
       }
     } else {
       this.hotAirGlowMat.emissiveIntensity = THREE.MathUtils.damp(
@@ -2517,6 +3209,76 @@ export class RepairSceneController {
         this.hotAirGroup.position.y += dt * 7;
         if (this.hotAirGroup.position.y > 4.5) this.hotAirGroup.visible = false;
       }
+    }
+
+    // Soldering Iron active tip animation + rosin flux smoke
+    if (this.activeSolderCompId) {
+      const vis = this.componentVisuals.get(this.activeSolderCompId);
+      const customVis = this.hasCustomModel ? this.customPartMap.get(this.activeSolderCompId) : undefined;
+      const sTemp = this.syncState.solderingTemp ?? 350;
+      if (vis) {
+        this.callbacks.onSolderingHeatTick?.(this.activeSolderCompId, dt, sTemp);
+        this.solderingIronGroup.visible = true;
+        const sweepX = Math.sin(elapsed * 8.5) * Math.max(0.12, vis.spec.w * 0.28);
+        _vec3.set(vis.spec.x + sweepX, PCB_TOP_Y + 0.14, vis.spec.z + vis.spec.d * 0.22);
+        this.solderingIronGroup.position.lerp(_vec3, 1 - Math.exp(-18 * dt));
+        this.ghostHand.setContinuousHold(
+          true,
+          'probe',
+          vis.spec.x * PCB_SCALE + 0.24,
+          PCB_TOP_Y * PCB_SCALE + 0.72,
+          vis.spec.z * PCB_SCALE + 0.2,
+        );
+        this.solderingGlowMat.emissiveIntensity = 1.4;
+        if (Math.random() < 0.35) {
+          _vec3B.set(
+            vis.spec.x * PCB_SCALE,
+            PCB_TOP_Y * PCB_SCALE + 0.12,
+            vis.spec.z * PCB_SCALE,
+          );
+          this.spawnSmokeParticle(_vec3B, true);
+        }
+      } else if (customVis) {
+        this.callbacks.onSolderingHeatTick?.(this.activeSolderCompId, dt, sTemp);
+        this.solderingIronGroup.visible = true;
+        const sweepX = Math.sin(elapsed * 8.5) * 0.14;
+        _vec3.set(
+          customVis.worldCenter.x / PCB_SCALE + sweepX,
+          customVis.worldCenter.y / PCB_SCALE + 0.18,
+          customVis.worldCenter.z / PCB_SCALE + 0.12,
+        );
+        this.solderingIronGroup.position.lerp(_vec3, 1 - Math.exp(-18 * dt));
+        this.ghostHand.setContinuousHold(
+          true,
+          'probe',
+          customVis.worldCenter.x + 0.22,
+          customVis.worldCenter.y + 0.7,
+          customVis.worldCenter.z + 0.2,
+        );
+        this.solderingGlowMat.emissiveIntensity = 1.4;
+        if (Math.random() < 0.35) {
+          this.spawnSmokeParticle(customVis.worldCenter, true);
+        }
+      }
+    } else {
+      this.solderingGlowMat.emissiveIntensity = THREE.MathUtils.damp(
+        this.solderingGlowMat.emissiveIntensity,
+        0,
+        6,
+        dt,
+      );
+      if (this.solderingIronGroup.visible) {
+        this.solderingIronGroup.position.y += dt * 7;
+        if (this.solderingIronGroup.position.y > 4.5) this.solderingIronGroup.visible = false;
+      }
+    }
+
+    // Mat Left Corner tactile button press springback
+    if (this.randomBtnCap) {
+      if (this.randomBtnPressAnim > 0) {
+        this.randomBtnPressAnim = Math.max(0, this.randomBtnPressAnim - dt * 5.2);
+      }
+      this.randomBtnCap.position.y = 0.25 - Math.sin(this.randomBtnPressAnim * Math.PI) * 0.065;
     }
 
     for (const p of this.smokeParticles) {
@@ -2597,11 +3359,14 @@ export class RepairSceneController {
     dom.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
+    this.clearCustomModel(false);
     this.clearBoardGroup();
     this.clearPowerFlow();
     this.phoneAssembly.dispose();
     this.ghostHand.dispose();
     this.storeEnv.dispose();
+    this.matTex?.dispose();
+    this.randomBtnTex?.dispose();
     this.thermalTexture.dispose();
     this.thermalBackdropMat.dispose();
     this.controls.dispose();

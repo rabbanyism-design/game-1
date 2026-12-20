@@ -5,6 +5,7 @@ export type ToolId =
   | 'multimeter'
   | 'flux'
   | 'hot_air'
+  | 'soldering_iron'
   | 'tweezers';
 
 export type MultimeterMode = 'diode' | 'ohms' | 'voltage';
@@ -254,3 +255,18 @@ export interface HelpStep {
   highlightId: string | null;
   completed: boolean;
 }
+
+export interface CustomModelPartInfo {
+  id: string;
+  name: string;
+  isFaulty: boolean;
+  faultKind: 'short_cap' | 'cold_joint' | 'open_trace' | 'burnt_ic';
+  solderState: PartSolderState;
+  fluxApplied: boolean;
+  temperature: number;
+  meltProgress: number;
+  normalDiode: number;
+  normalOhms: number;
+  normalVolt: number;
+}
+

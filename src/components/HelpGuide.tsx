@@ -18,6 +18,7 @@ const DEFAULT_TOOL_NAMES: Record<ToolId, string> = {
   multimeter: 'Multimeter',
   flux: 'Flux',
   hot_air: 'Hot Air',
+  soldering_iron: 'Soldering',
   tweezers: 'Tweezers',
 };
 

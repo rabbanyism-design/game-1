@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Activity,
+  Box,
   ChevronDown,
   ChevronUp,
   Clock,
+  Crown,
   Droplets,
   Eye,
   EyeOff,
@@ -15,14 +17,18 @@ import {
   Layers,
   Lightbulb,
   LightbulbOff,
+  Lock,
   Microscope,
+  PenTool,
   Plus,
   Scissors,
   Settings,
   Thermometer,
+  Upload,
   Volume2,
   VolumeX,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -37,7 +43,6 @@ import { getTranslations, type Language } from './game/i18n';
 import { RepairSceneController, type SceneSyncState } from './game/scene';
 import { buildPowerFlowStages } from './game/powerFlow';
 import {
-  ASSEMBLY_LAYERS,
   type AssemblyLayerId,
   type AssemblyPartInfo,
 } from './game/phoneAssembly';
@@ -48,6 +53,7 @@ import type {
   ComponentRuntimeState,
   ComponentSpec,
   ComponentType,
+  CustomModelPartInfo,
   GraphicsQuality,
   HelpStep,
   InspectionInfo,
@@ -69,7 +75,7 @@ import { InstrumentPanel } from './components/InstrumentPanel';
 import { MicroscopeOverlay } from './components/MicroscopeOverlay';
 import { PowerFlowPanel } from './components/PowerFlowPanel';
 import { SettingsModal } from './components/SettingsModal';
-import { TeardownPanel } from './components/TeardownPanel';
+import { VisitorGateModal, type StudentSession } from './components/VisitorGateModal';
 import { WalkInCard } from './components/WalkInCard';
 
 const STATS_STORAGE_KEY = 'microlab_repair_stats_v1';
@@ -78,6 +84,9 @@ const GRAPHICS_STORAGE_KEY = 'gsm_fix_graphics_v1';
 const OPACITY_STORAGE_KEY = 'gsm_fix_ui_opacity_v1';
 const SHOP_OPEN_STORAGE_KEY = 'gsm_fix_shop_open_v1';
 const LANG_STORAGE_KEY = 'gsm_fix_lang_v1';
+const MAT_COLOR_STORAGE_KEY = 'gsm_fix_mat_color_v1';
+const SCOPE_COLOR_STORAGE_KEY = 'gsm_fix_scope_color_v1';
+const STUDENT_STORAGE_KEY = 'gsm_fix_student_v1';
 
 const DEFAULT_STATS: RepairProgressStats = {
   completedRepairs: 0,
@@ -98,11 +107,88 @@ function loadStats(): RepairProgressStats {
   }
 }
 
+function loadMatColor(): string {
+  try {
+    const raw = localStorage.getItem(MAT_COLOR_STORAGE_KEY);
+    if (raw && /^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+  } catch {
+    // ignore
+  }
+  return '#cbd2d9';
+}
+
+function loadMicroscopeColor(): string {
+  try {
+    const raw = localStorage.getItem(SCOPE_COLOR_STORAGE_KEY);
+    if (raw && /^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+  } catch {
+    // ignore
+  }
+  return '#e8edf2';
+}
+
+function loadStudentSession(): StudentSession | null {
+  try {
+    const raw = localStorage.getItem(STUDENT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StudentSession>;
+    if (
+      typeof parsed.studentKey === 'string' &&
+      typeof parsed.fullName === 'string' &&
+      typeof parsed.shopName === 'string' &&
+      typeof parsed.mobileNumber === 'string' &&
+      typeof parsed.batchNumber === 'string'
+    ) {
+      return parsed as StudentSession;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveStudentSession(student: StudentSession | null) {
+  try {
+    if (!student) {
+      localStorage.removeItem(STUDENT_STORAGE_KEY);
+    } else {
+      localStorage.setItem(STUDENT_STORAGE_KEY, JSON.stringify(student));
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function saveStats(stats: RepairProgressStats) {
   try {
     localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+function syncStatsToPhpApi(
+  playerKey: string | undefined,
+  stats: RepairProgressStats,
+  latestRepair?: RepairProgressStats['history'][number],
+) {
+  if (!playerKey) return;
+  try {
+    void fetch('./api/stats.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playerKey,
+        completedRepairs: stats.completedRepairs,
+        totalEarned: stats.totalEarned,
+        currentStreak: stats.currentStreak,
+        bestStreak: stats.bestStreak,
+        perfectRepairs: stats.perfectRepairs,
+        latestRepair,
+      }),
+    }).catch(() => {});
+  } catch {
+    // ignore on static/non-PHP hosts
   }
 }
 
@@ -169,6 +255,7 @@ const TOOLS: Array<{ id: ToolId; icon: typeof Eye }> = [
   { id: 'multimeter', icon: Gauge },
   { id: 'flux', icon: Droplets },
   { id: 'hot_air', icon: Flame },
+  { id: 'soldering_iron', icon: PenTool },
   { id: 'tweezers', icon: Scissors },
 ];
 
@@ -195,6 +282,7 @@ export default function App() {
   const [thermalCamOn, setThermalCamOn] = useState(false);
   const [hotAirTemp, setHotAirTemp] = useState(355);
   const [hotAirFlow, setHotAirFlow] = useState(65);
+  const [solderingTemp, setSolderingTemp] = useState(350);
 
   const [lastReading, setLastReading] = useState<ProbeReading | null>(null);
   const [probedIds, setProbedIds] = useState<Record<string, boolean>>({});
@@ -212,6 +300,18 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => loadGraphicsQuality());
   const [uiOpacity, setUiOpacity] = useState<number>(() => loadUiOpacity());
+  const [matColor, setMatColor] = useState<string>(() => loadMatColor());
+  const [microscopeColor, setMicroscopeColor] = useState<string>(() => loadMicroscopeColor());
+  const [student, setStudent] = useState<StudentSession | null>(() => loadStudentSession());
+  const [proRefreshBusy, setProRefreshBusy] = useState(false);
+  const [customModel, setCustomModel] = useState<{
+    fileName: string;
+    parts: CustomModelPartInfo[];
+    faultyPartId: string;
+  } | null>(null);
+  const glbInputRef = useRef<HTMLInputElement | null>(null);
+  const solderWarnRef = useRef(0);
+  const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
   const [shopOpen, setShopOpen] = useState<boolean>(() => loadShopOpen());
   const [lang, setLang] = useState<Language>(() => loadLanguage());
   const t = useMemo(() => getTranslations(lang), [lang]);
@@ -222,10 +322,8 @@ export default function App() {
   const [powerFlowPlaying, setPowerFlowPlaying] = useState(true);
   const [powerFlowCollapsed, setPowerFlowCollapsed] = useState(false);
 
-  // Full Phone Teardown & Exploded Assembly state (default: phone arrives CLOSED for teardown first)
+  // Full Phone Teardown & Exploded Assembly state (default: phone arrives CLOSED; tap parts directly to remove)
   const [teardownVisible, setTeardownVisible] = useState(true);
-  const [teardownCollapsed, setTeardownCollapsed] = useState(false);
-  const [teardownAutoRunning, setTeardownAutoRunning] = useState(false);
   const [removedLayers, setRemovedLayers] = useState<Record<AssemblyLayerId, boolean>>({
     back_glass: false,
     screws_brackets: false,
@@ -236,7 +334,6 @@ export default function App() {
     charging_antennas: false,
     housing_frame: false,
   });
-  const teardownTimerRef = useRef<number | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [symptomHidden, setSymptomHidden] = useState(false);
   const [instrumentCollapsed, setInstrumentCollapsed] = useState(false);
@@ -273,6 +370,8 @@ export default function App() {
     thermalCamOn,
     hotAirTemp,
     hotAirFlow,
+    solderingTemp,
+    customModel,
   });
 
   useEffect(() => {
@@ -287,6 +386,8 @@ export default function App() {
       thermalCamOn,
       hotAirTemp,
       hotAirFlow,
+      solderingTemp,
+      customModel,
     };
   }, [
     ticket,
@@ -299,15 +400,17 @@ export default function App() {
     thermalCamOn,
     hotAirTemp,
     hotAirFlow,
+    solderingTemp,
+    customModel,
   ]);
 
-  // Periodically spawn walk-in customers arriving through the shop doorway ONLY when shop is OPEN
+  // Periodically spawn walk-in customers arriving through the shop doorway ONLY when shop is OPEN and student verified
   useEffect(() => {
-    if (!shopOpen) return;
+    if (!shopOpen || !student || blockedMessage) return;
     const firstDelay = 9000;
     const scheduleNext = (delayMs: number) =>
       window.setTimeout(() => {
-        if (shopOpen && !incomingCustomer && waitingCustomers.length < 4) {
+        if (shopOpen && student && !blockedMessage && !incomingCustomer && waitingCustomers.length < 4) {
           const cust = generateWalkInCustomer();
           setIncomingCustomer(cust);
           setWalkInCollapsed(false);
@@ -320,7 +423,7 @@ export default function App() {
     return () => window.clearTimeout(t);
     // Re-arm timer whenever an active incoming customer clears or shop re-opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incomingCustomer === null, shopOpen]);
+  }, [incomingCustomer === null, shopOpen, student?.studentKey, blockedMessage]);
 
   const returnedToastRef = useRef<Set<string>>(new Set());
 
@@ -402,11 +505,131 @@ export default function App() {
     sceneRef.current?.setGraphicsQuality(nextQuality);
   }, []);
 
+  const handleChangeMatColor = useCallback((hex: string) => {
+    setMatColor(hex);
+    try {
+      localStorage.setItem(MAT_COLOR_STORAGE_KEY, hex);
+    } catch {
+      // ignore
+    }
+    sceneRef.current?.setMatColor(hex);
+  }, []);
+
+  const handleChangeMicroscopeColor = useCallback((hex: string) => {
+    setMicroscopeColor(hex);
+    try {
+      localStorage.setItem(SCOPE_COLOR_STORAGE_KEY, hex);
+    } catch {
+      // ignore
+    }
+    sceneRef.current?.setMicroscopeColor(hex);
+  }, []);
+
+  const refreshStudentStatus = useCallback(
+    async (manual = false) => {
+      if (!student) return;
+      if (manual) setProRefreshBusy(true);
+      try {
+        const res = await fetch(
+          `./api/student.php?key=${encodeURIComponent(student.studentKey)}&mobile=${encodeURIComponent(student.mobileNumber)}`,
+        );
+        const ctype = res.headers.get('content-type') || '';
+        if (!ctype.includes('application/json')) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          blocked?: boolean;
+          found?: boolean;
+          error?: string;
+          student?: StudentSession;
+        };
+        if (res.status === 403 || data.blocked) {
+          setBlockedMessage(
+            data.error || 'Your account has been blocked in the database by the admin.',
+          );
+          return;
+        }
+        if (res.status === 404 || data.found === false) {
+          saveStudentSession(null);
+          setStudent(null);
+          return;
+        }
+        if (res.ok && data.ok && data.student) {
+          setBlockedMessage(null);
+          setStudent(data.student);
+          saveStudentSession(data.student);
+          sceneRef.current?.setShopName(data.student.shopName);
+          if (manual) {
+            showToast(
+              data.student.isPro
+                ? 'Pro version unlocked! Upload .GLB / .GLTF is now active.'
+                : 'Still locked — contact 01998888122 to unlock Pro in database.',
+            );
+          }
+        }
+      } catch {
+        if (manual) {
+          showToast('Could not reach database — check connection.');
+        }
+      } finally {
+        if (manual) setProRefreshBusy(false);
+      }
+    },
+    [showToast, student],
+  );
+
+  // Verify visitor against DB on mount and every 30s so admin blocks/Pro unlocks apply immediately
+  useEffect(() => {
+    if (!student?.studentKey) return;
+    void refreshStudentStatus(false);
+    const id = window.setInterval(() => {
+      void refreshStudentStatus(false);
+    }, 30000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [refreshStudentStatus, student?.studentKey]);
+
+  useEffect(() => {
+    if (!student?.studentKey) return;
+    let cancelled = false;
+    fetch(`./api/stats.php?player=${encodeURIComponent(student.studentKey)}`)
+      .then(async (res) => {
+        const ctype = res.headers.get('content-type') || '';
+        if (!ctype.includes('application/json')) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          found?: boolean;
+          blocked?: boolean;
+          error?: string;
+          stats?: RepairProgressStats;
+        };
+        if (!cancelled && (res.status === 403 || data.blocked)) {
+          setBlockedMessage(
+            data.error || 'Your account has been blocked in the database by the admin.',
+          );
+          return;
+        }
+        if (!cancelled && res.ok && data.ok && data.found && data.stats) {
+          setStats(data.stats);
+          saveStats(data.stats);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [student?.studentKey]);
+
   const handleResetStats = useCallback(() => {
     setStats(DEFAULT_STATS);
     saveStats(DEFAULT_STATS);
+    if (student?.studentKey) {
+      void fetch(`./api/stats.php?player=${encodeURIComponent(student.studentKey)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    }
     showToast('Shop stats reset to zero.');
-  }, [showToast]);
+  }, [showToast, student?.studentKey]);
 
   useEffect(() => {
     document.documentElement.style.setProperty('--ui-opacity', String(uiOpacity / 100));
@@ -457,83 +680,35 @@ export default function App() {
     });
   }, [showToast]);
 
-  const stopTeardownTimer = useCallback(() => {
-    if (teardownTimerRef.current !== null) {
-      window.clearTimeout(teardownTimerRef.current);
-      teardownTimerRef.current = null;
-    }
-    setTeardownAutoRunning(false);
-  }, []);
-
   useEffect(() => {
     sceneRef.current?.setAssemblyState(teardownVisible, removedLayers, false);
   }, [teardownVisible, removedLayers, ticket.ticketNumber]);
 
-  const handleToggleTeardownLayer = useCallback(
-    (id: AssemblyLayerId) => {
-      stopTeardownTimer();
-      setTeardownVisible(true);
-      setRemovedLayers((prev) => ({ ...prev, [id]: !prev[id] }));
-    },
-    [stopTeardownTimer],
-  );
-
-  const handleAutoOpenTeardown = useCallback(() => {
-    stopTeardownTimer();
-    setTeardownVisible(true);
-    setTeardownCollapsed(false);
-    setTeardownAutoRunning(true);
-    sceneRef.current?.setAssemblyState(true, removedLayers, true);
-
-    const sequence = ASSEMBLY_LAYERS.map((l) => l.id).filter((id) => id !== 'housing_frame');
-    let step = 0;
-    const tick = () => {
-      if (step >= sequence.length) {
-        setTeardownAutoRunning(false);
-        showToast(t.toastTeardownOpened);
-        return;
-      }
-      const id = sequence[step++];
-      setRemovedLayers((prev) => ({ ...prev, [id]: true }));
-      benchAudio.playShieldPop(true);
-      teardownTimerRef.current = window.setTimeout(tick, 340);
-    };
-    tick();
-  }, [removedLayers, showToast, stopTeardownTimer, t.toastTeardownOpened]);
-
-  const handleAutoCloseTeardown = useCallback(() => {
-    stopTeardownTimer();
-    setTeardownAutoRunning(true);
-    const sequence = ASSEMBLY_LAYERS.map((l) => l.id)
-      .filter((id) => id !== 'housing_frame')
-      .reverse();
-    let step = 0;
-    const tick = () => {
-      if (step >= sequence.length) {
-        setTeardownAutoRunning(false);
-        showToast(t.toastTeardownClosed);
-        return;
-      }
-      const id = sequence[step++];
-      setRemovedLayers((prev) => ({ ...prev, [id]: false }));
-      benchAudio.playTweezerClick();
-      teardownTimerRef.current = window.setTimeout(tick, 280);
-    };
-    tick();
-  }, [showToast, stopTeardownTimer, t.toastTeardownClosed]);
-
   const handleAssemblyPartClick = useCallback(
     (info: AssemblyPartInfo) => {
-      setTeardownVisible(true);
-      setTeardownCollapsed(false);
-      setInspection({
-        title: info.name,
-        subtitle: info.category,
-        rail: t.teardownTitle,
-        description: info.description,
-      });
+      if (info.layer !== 'housing_frame') {
+        setRemovedLayers((prev) => {
+          const nextOpen = !prev[info.layer];
+          if (nextOpen) {
+            benchAudio.playShieldPop(true);
+            showToast(`Removed ${info.name}`);
+          } else {
+            benchAudio.playTweezerClick();
+            showToast(`Reinstalled ${info.name}`);
+          }
+          return { ...prev, [info.layer]: nextOpen };
+        });
+      }
+      if (info.layer === 'housing_frame' || stateRef.current.tool === 'inspect') {
+        setInspection({
+          title: info.name,
+          subtitle: info.category,
+          rail: t.teardownTitle,
+          description: info.description,
+        });
+      }
     },
-    [t.teardownTitle],
+    [showToast, t.teardownTitle],
   );
 
   // Dynamic Help Guide steps
@@ -675,6 +850,16 @@ export default function App() {
     }
 
     const computeTargetCurrent = (tSec: number) => {
+      if (customModel) {
+        const faultyPart = customModel.parts.find((p) => p.isFaulty);
+        const removedPart = customModel.parts.find((p) => p.solderState === 'removed');
+        if (!faultyPart && !removedPart) return 0.36 + Math.sin(tSec * 2.1) * 0.025;
+        if (removedPart) return 0.03 + Math.sin(tSec * 3) * 0.005;
+        if (faultyPart?.faultKind === 'short_cap') return 1.48 + Math.sin(tSec * 4) * 0.03;
+        if (faultyPart?.faultKind === 'burnt_ic') return 0.96 + Math.sin(tSec * 3.5) * 0.02;
+        return 0.12 + Math.sin(tSec * 3) * 0.01;
+      }
+
       const targetRt = components[ticket.faultyComponentId];
       const targetSpec = ticket.board.components.find((c) => c.id === ticket.faultyComponentId);
       const isRepaired =
@@ -704,9 +889,9 @@ export default function App() {
       setDcCurrent(computeTargetCurrent((Date.now() - start) / 1000));
     }, 180);
     return () => window.clearInterval(timer);
-  }, [dcPowerOn, components, ticket]);
+  }, [dcPowerOn, components, ticket, customModel]);
 
-  // Natural cooling loop
+  // Natural cooling loop for both built-in PCB components and uploaded .GLB/.GLTF model parts
   useEffect(() => {
     const timer = window.setInterval(() => {
       setComponents((prev) => {
@@ -721,6 +906,16 @@ export default function App() {
           }
         });
         return changed ? next : prev;
+      });
+      setCustomModel((prev) => {
+        if (!prev) return prev;
+        let changed = false;
+        const nextParts = prev.parts.map((p) => {
+          if (p.id === heatingCompId || p.temperature <= 27) return p;
+          changed = true;
+          return { ...p, temperature: Math.max(26, p.temperature - 14) };
+        });
+        return changed ? { ...prev, parts: nextParts } : prev;
       });
     }, 180);
     return () => window.clearInterval(timer);
@@ -1024,6 +1219,75 @@ export default function App() {
       if (reflowLockRef.current.has(compId)) return;
 
       setHeatingCompId(compId);
+
+      // Custom .GLB/.GLTF 3D model heating & reflow
+      if (stateRef.current.customModel) {
+        const curPart = stateRef.current.customModel.parts.find((p) => p.id === compId);
+        if (!curPart || curPart.solderState === 'removed') return;
+
+        benchAudio.startHotAir(tempC, airflowPct, curPart.fluxApplied);
+        let stopAfter = false;
+
+        setCustomModel((prev) => {
+          if (!prev || reflowLockRef.current.has(compId)) return prev;
+          const idx = prev.parts.findIndex((p) => p.id === compId);
+          if (idx === -1) return prev;
+          const part = prev.parts[idx];
+          if (part.solderState === 'removed') return prev;
+
+          const heatRate = (55 + airflowPct * 0.65) * dt * (part.fluxApplied ? 1.3 : 1.0);
+          const nextTemp = Math.min(tempC, part.temperature + heatRate);
+          let nextMelt = part.meltProgress;
+          let nextState: PartSolderState = part.solderState;
+          let nextFlux = part.fluxApplied;
+          let nextFaulty = part.isFaulty;
+
+          if (nextTemp >= 290) {
+            const speed = (part.fluxApplied ? 0.68 : 0.48) * (0.78 + airflowPct / 200);
+            nextMelt = Math.min(1, part.meltProgress + speed * dt);
+          }
+
+          if (nextMelt >= 1) {
+            if (part.solderState === 'placed') {
+              nextState = 'reflowed';
+              nextMelt = 0;
+              nextFlux = false;
+              nextFaulty = false;
+              stopAfter = true;
+              reflowLockRef.current.add(compId);
+              benchAudio.playSolderReflowComplete();
+              showToast(`${part.name} attached & reflowed cleanly!`);
+            } else {
+              nextState = 'removed';
+              nextMelt = 0;
+              nextFlux = false;
+              stopAfter = true;
+              reflowLockRef.current.add(compId);
+              benchAudio.playShieldPop(true);
+              showToast(`${part.name} desoldered! Use Tweezers to place replacement.`);
+            }
+          }
+
+          const nextParts = [...prev.parts];
+          nextParts[idx] = {
+            ...part,
+            temperature: nextTemp,
+            meltProgress: nextMelt,
+            solderState: nextState,
+            fluxApplied: nextFlux,
+            isFaulty: nextFaulty,
+          };
+          return { ...prev, parts: nextParts };
+        });
+
+        if (stopAfter) {
+          window.setTimeout(() => {
+            sceneRef.current?.stopActiveHeat();
+          }, 0);
+        }
+        return;
+      }
+
       const spec = stateRef.current.ticket.board.components.find((c) => c.id === compId);
       if (!spec) return;
 
@@ -1112,6 +1376,170 @@ export default function App() {
     benchAudio.stopHotAir();
   }, []);
 
+  const handleSolderingHeatTick = useCallback(
+    (compId: string, dt: number, tempC: number) => {
+      if (reflowLockRef.current.has(compId)) return;
+      setHeatingCompId(compId);
+
+      // Custom .GLB / .GLTF model soldering iron
+      if (stateRef.current.customModel) {
+        const curPart = stateRef.current.customModel.parts.find((p) => p.id === compId);
+        if (!curPart || curPart.solderState === 'removed') return;
+
+        benchAudio.startHotAir(tempC, 42, curPart.fluxApplied || true);
+        let stopAfter = false;
+
+        setCustomModel((prev) => {
+          if (!prev || reflowLockRef.current.has(compId)) return prev;
+          const idx = prev.parts.findIndex((p) => p.id === compId);
+          if (idx === -1) return prev;
+          const part = prev.parts[idx];
+          if (part.solderState === 'removed') return prev;
+
+          const heatRate = 135 * dt * (part.fluxApplied ? 1.25 : 1.0);
+          const nextTemp = Math.min(tempC, part.temperature + heatRate);
+          let nextMelt = part.meltProgress;
+          let nextState: PartSolderState = part.solderState;
+          let nextFlux = part.fluxApplied;
+          let nextFaulty = part.isFaulty;
+
+          if (nextTemp >= 285) {
+            nextMelt = Math.min(1, part.meltProgress + 0.9 * dt);
+          }
+
+          if (nextMelt >= 1) {
+            if (
+              part.solderState === 'placed' ||
+              (part.isFaulty &&
+                (part.faultKind === 'cold_joint' || part.faultKind === 'open_trace'))
+            ) {
+              nextState = 'reflowed';
+              nextFaulty = false;
+              nextMelt = 0;
+              nextFlux = false;
+              stopAfter = true;
+              reflowLockRef.current.add(compId);
+              benchAudio.playSolderReflowComplete();
+              showToast(`${part.name} soldered cleanly!`);
+            } else {
+              nextState = 'removed';
+              nextMelt = 0;
+              nextFlux = false;
+              stopAfter = true;
+              reflowLockRef.current.add(compId);
+              benchAudio.playShieldPop(true);
+              showToast(`${part.name} desoldered! Use Tweezers to place replacement.`);
+            }
+          }
+
+          const nextParts = [...prev.parts];
+          nextParts[idx] = {
+            ...part,
+            temperature: nextTemp,
+            meltProgress: nextMelt,
+            solderState: nextState,
+            fluxApplied: nextFlux,
+            isFaulty: nextFaulty,
+          };
+          return { ...prev, parts: nextParts };
+        });
+
+        if (stopAfter) {
+          window.setTimeout(() => {
+            sceneRef.current?.stopActiveSolder();
+          }, 0);
+        }
+        return;
+      }
+
+      // Built-in PCB Soldering Iron logic:
+      // 1) Reflows/solders ANY newly placed component (IC or passive) cleanly.
+      // 2) Desolders 2-pin SMD passives (Cap, Resistor, Diode, Thermistor).
+      const spec = stateRef.current.ticket.board.components.find((c) => c.id === compId);
+      if (!spec) return;
+      const cur = stateRef.current.components[compId];
+      if (!cur || cur.solderState === 'removed') return;
+
+      const isPassive =
+        spec.type === 'SMD_CAP' ||
+        spec.type === 'SMD_RES' ||
+        spec.type === 'SMD_DIODE' ||
+        spec.type === 'THERMISTOR';
+
+      if (cur.solderState !== 'placed' && !isPassive) {
+        const now = Date.now();
+        if (now - solderWarnRef.current > 2000) {
+          solderWarnRef.current = now;
+          showToast(
+            `Use Hot Air to remove ${spec.label} BGA IC; use Soldering Iron to tin placed parts!`,
+          );
+        }
+        window.setTimeout(() => sceneRef.current?.stopActiveSolder(), 0);
+        return;
+      }
+
+      benchAudio.startHotAir(tempC, 40, cur.fluxApplied);
+      let stopAfter = false;
+
+      setComponents((prev) => {
+        const rt = prev[compId];
+        if (!rt || rt.solderState === 'removed' || reflowLockRef.current.has(compId)) return prev;
+
+        const heatRate = 140 * dt * (rt.fluxApplied ? 1.25 : 1.0);
+        const nextTemp = Math.min(tempC, rt.temperature + heatRate);
+        let nextMelt = rt.meltProgress;
+        let nextState: PartSolderState = rt.solderState;
+        let nextFlux = rt.fluxApplied;
+
+        if (nextTemp >= 285) {
+          nextMelt = Math.min(1, rt.meltProgress + 0.95 * dt);
+        }
+
+        if (nextMelt >= 1) {
+          if (rt.solderState === 'placed') {
+            nextState = 'reflowed';
+            nextMelt = 0;
+            nextFlux = false;
+            stopAfter = true;
+            reflowLockRef.current.add(compId);
+            benchAudio.playSolderReflowComplete();
+            showToast(`${spec.label} soldered cleanly with iron!`);
+          } else {
+            nextState = 'removed';
+            nextMelt = 0;
+            nextFlux = false;
+            stopAfter = true;
+            reflowLockRef.current.add(compId);
+            benchAudio.playShieldPop(true);
+            showToast(`${spec.label} desoldered! Use Tweezers to place replacement.`);
+          }
+        }
+
+        return {
+          ...prev,
+          [compId]: {
+            ...rt,
+            temperature: nextTemp,
+            meltProgress: nextMelt,
+            solderState: nextState,
+            fluxApplied: nextFlux,
+          },
+        };
+      });
+
+      if (stopAfter) {
+        window.setTimeout(() => sceneRef.current?.stopActiveSolder(), 0);
+      }
+    },
+    [showToast],
+  );
+
+  const handleSolderingStop = useCallback(() => {
+    setHeatingCompId(null);
+    reflowLockRef.current.clear();
+    benchAudio.stopHotAir();
+  }, []);
+
   const handleBatteryConnClick = useCallback(() => {
     sceneRef.current?.triggerDcClipAnimation();
     setDcPowerOn((prev) => {
@@ -1122,6 +1550,152 @@ export default function App() {
       return next;
     });
   }, [showToast]);
+
+  const handleCustomPartClick = useCallback(
+    (partId: string, worldPos: { x: number; y: number; z: number }) => {
+      const cm = stateRef.current.customModel;
+      if (!cm) return;
+      const part = cm.parts.find((p) => p.id === partId);
+      if (!part) return;
+
+      const curTool = stateRef.current.tool;
+      const mode = stateRef.current.multimeterMode;
+      const px = worldPos.x / 0.44;
+      const pz = worldPos.z / 0.44;
+
+      if (curTool === 'inspect') {
+        const faultDesc = part.isFaulty
+          ? part.faultKind === 'short_cap'
+            ? 'Detected short circuit to ground. Apply Flux, desolder with Hot Air / Soldering Iron, place new part with Tweezers & resolder.'
+            : part.faultKind === 'cold_joint'
+              ? 'Micro-cracked cold solder joint. Resolder directly with Soldering Iron or Hot Air.'
+              : part.faultKind === 'open_trace'
+                ? 'Open solder joint / broken pad. Reflow or bridge cleanly with Soldering Iron.'
+                : 'Overheating damaged IC. Desolder, replace with Tweezers, and solder cleanly.'
+          : 'Healthy assembly component — no fault detected on inspection.';
+        setInspection({
+          title: part.name,
+          subtitle: `${cm.fileName} · Custom 3D Part`,
+          rail: part.isFaulty ? 'FAULTY RAIL' : 'NORMAL RAIL',
+          description: faultDesc,
+          extra: `State: ${part.solderState.toUpperCase()}${part.fluxApplied ? ' · Flux applied' : ''}`,
+        });
+        return;
+      }
+
+      if (curTool === 'multimeter') {
+        sceneRef.current?.triggerProbeAnimation(px, pz);
+        let valueText = '';
+        let numericValue: number | null = null;
+        let status: ProbeReading['status'] = 'normal';
+        let note = '';
+
+        if (part.solderState === 'removed' || part.solderState === 'placed') {
+          valueText = mode === 'voltage' ? '0.00 V' : 'OL';
+          status = 'open';
+          note =
+            part.solderState === 'removed'
+              ? 'Empty pads — solder replacement part first.'
+              : 'Placed part not soldered yet.';
+        } else if (part.isFaulty) {
+          if (part.faultKind === 'short_cap') {
+            valueText = mode === 'diode' ? '0.003' : mode === 'ohms' ? '1.2 Ω' : '0.04 V';
+            numericValue = 0.003;
+            status = 'short';
+            note = `Continuity beep! Dead short detected at ${part.name}.`;
+          } else if (part.faultKind === 'burnt_ic') {
+            valueText = mode === 'diode' ? '0.042' : mode === 'ohms' ? '18 Ω' : '0.45 V';
+            numericValue = 0.45;
+            status = 'low';
+            note = `Abnormal low impedance at ${part.name}.`;
+          } else {
+            valueText = mode === 'voltage' ? '0.08 V' : 'OL';
+            status = 'open';
+            note = `Open solder connection (${part.faultKind.replace('_', ' ')}) at ${part.name}.`;
+          }
+        } else {
+          if (mode === 'diode') {
+            numericValue = part.normalDiode;
+            valueText = part.normalDiode.toFixed(3);
+          } else if (mode === 'ohms') {
+            numericValue = part.normalOhms;
+            valueText = formatOhms(part.normalOhms);
+          } else {
+            numericValue = part.normalVolt;
+            valueText = `${part.normalVolt.toFixed(2)} V`;
+          }
+          status = 'normal';
+          note = `${part.name} reading within normal spec.`;
+        }
+
+        benchAudio.playProbeTouch(status === 'short', status === 'open');
+        setLastReading({
+          pointLabel: part.name,
+          railName: cm.fileName,
+          mode,
+          valueText,
+          numericValue,
+          status,
+          note,
+          timestamp: Date.now(),
+        });
+        return;
+      }
+
+      if (curTool === 'flux') {
+        sceneRef.current?.triggerFluxAnimation(px, pz);
+        benchAudio.playFluxBrush();
+        setCustomModel((prev) =>
+          prev
+            ? {
+                ...prev,
+                parts: prev.parts.map((p) => (p.id === partId ? { ...p, fluxApplied: true } : p)),
+              }
+            : prev,
+        );
+        showToast(`Applied rosin flux to ${part.name}.`);
+        return;
+      }
+
+      if (curTool === 'tweezers') {
+        if (part.solderState === 'removed') {
+          sceneRef.current?.triggerTweezerAnimation(px, pz);
+          benchAudio.playTweezerClick();
+          setPartsCost((c) => c + 12);
+          setCustomModel((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  parts: prev.parts.map((p) =>
+                    p.id === partId
+                      ? { ...p, solderState: 'placed', isFaulty: false, meltProgress: 0 }
+                      : p,
+                  ),
+                }
+              : prev,
+          );
+          showToast(`Placed new part on ${part.name}. Solder with Soldering Iron or Hot Air!`);
+        } else if (part.solderState === 'placed') {
+          showToast(`Use Soldering Iron or Hot Air to solder ${part.name}.`);
+        } else {
+          showToast(`Heat & remove ${part.name} with Hot Air or Soldering Iron first.`);
+        }
+        return;
+      }
+
+      if (curTool === 'dc_power') {
+        handleBatteryConnClick();
+      }
+    },
+    [handleBatteryConnClick, showToast],
+  );
+
+  // Sync custom 3D model thermal & solder state into Three.js visuals
+  useEffect(() => {
+    if (customModel) {
+      sceneRef.current?.updateCustomPartVisuals(customModel.parts, thermalCamOn, dcPowerOn);
+    }
+  }, [customModel, thermalCamOn, dcPowerOn]);
 
   // Mount Three.js scene once
   useEffect(() => {
@@ -1134,6 +1708,7 @@ export default function App() {
       thermalCamOn: stateRef.current.thermalCamOn,
       hotAirTemp: stateRef.current.hotAirTemp,
       hotAirFlow: stateRef.current.hotAirFlow,
+      solderingTemp: stateRef.current.solderingTemp,
       helpHighlightId: null,
       components: stateRef.current.components,
     };
@@ -1149,6 +1724,58 @@ export default function App() {
         onBatteryConnClick: handleBatteryConnClick,
         onHotAirHeatTick: handleHotAirHeatTick,
         onHotAirStop: handleHotAirStop,
+        onSolderingHeatTick: handleSolderingHeatTick,
+        onSolderingStop: handleSolderingStop,
+        onRandomProblemClick: () => {
+          const curCustom = stateRef.current.customModel;
+          if (curCustom && curCustom.parts.length > 0) {
+            const faultKinds: CustomModelPartInfo['faultKind'][] = [
+              'short_cap',
+              'cold_joint',
+              'open_trace',
+              'burnt_ic',
+            ];
+            const pick = curCustom.parts[Math.floor(Math.random() * curCustom.parts.length)];
+            const kind = faultKinds[Math.floor(Math.random() * faultKinds.length)];
+            setCustomModel({
+              ...curCustom,
+              faultyPartId: pick.id,
+              parts: curCustom.parts.map((p) => ({
+                ...p,
+                isFaulty: p.id === pick.id,
+                faultKind: p.id === pick.id ? kind : p.faultKind,
+                solderState: 'factory',
+                fluxApplied: false,
+                temperature: 26,
+                meltProgress: 0,
+              })),
+            });
+            setLastReading(null);
+            setInspection(null);
+            setVerificationResult(null);
+            setDcPowerOn(false);
+            benchAudio.playShieldPop(true);
+            showToast(t.toastRandomProblem);
+          } else {
+            const nextTk = generateTicket('random');
+            setTicket(nextTk);
+            setComponents(createInitialComponentStates(nextTk));
+            setShieldRemoved(false);
+            setDcPowerOn(false);
+            setThermalCamOn(false);
+            setLastReading(null);
+            setProbedIds({});
+            setTestedDcPower(false);
+            setInspection(null);
+            setPartsCost(0);
+            setWrongSwaps(0);
+            setVerificationResult(null);
+            setSelectedSpare(null);
+            benchAudio.playShieldPop(true);
+            showToast(t.toastRandomProblem);
+          }
+        },
+        onCustomPartClick: handleCustomPartClick,
         onHoverChange: (label) => setHoverLabel(label),
         onVrStateChange: (active) => setVrActive(active),
         onAssemblyPartClick: handleAssemblyPartClick,
@@ -1159,6 +1786,11 @@ export default function App() {
     controller.setGraphicsQuality(graphicsQuality);
     controller.setShopOpen(shopOpen);
     controller.setLanguage(lang);
+    controller.setMatColor(matColor);
+    controller.setMicroscopeColor(microscopeColor);
+    if (student?.shopName) {
+      controller.setShopName(student.shopName);
+    }
     controller.loadTicket(stateRef.current.ticket, initialSync);
 
     return () => {
@@ -1179,6 +1811,7 @@ export default function App() {
       thermalCamOn,
       hotAirTemp,
       hotAirFlow,
+      solderingTemp,
       helpHighlightId: currentHelpHighlight,
       components,
       dcCurrent,
@@ -1199,6 +1832,7 @@ export default function App() {
       thermalCamOn,
       hotAirTemp,
       hotAirFlow,
+      solderingTemp,
       helpHighlightId: currentHelpHighlight,
       components,
       dcCurrent,
@@ -1215,6 +1849,7 @@ export default function App() {
     thermalCamOn,
     hotAirTemp,
     hotAirFlow,
+    solderingTemp,
     currentHelpHighlight,
     components,
     dcCurrent,
@@ -1224,6 +1859,8 @@ export default function App() {
   ]);
 
   const loadTicketIntoBench = useCallback((nextTicket: ActiveTicket) => {
+    setCustomModel(null);
+    sceneRef.current?.clearCustomModel(false);
     setTicket(nextTicket);
     setComponents(createInitialComponentStates(nextTicket));
     setShieldRemoved(false);
@@ -1251,9 +1888,82 @@ export default function App() {
       housing_frame: false,
     });
     setTeardownVisible(true);
-    setTeardownCollapsed(false);
     benchAudio.stopHotAir();
   }, []);
+
+  const handleGlbUploadTrigger = useCallback(() => {
+    if (!student?.isPro) {
+      setShowSettings(true);
+      showToast('Pro locked — contact 01998888122 to unlock in database.');
+      return;
+    }
+    glbInputRef.current?.click();
+  }, [showToast, student?.isPro]);
+
+  const handleGlbFileSelected = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      if (!student?.isPro) {
+        setShowSettings(true);
+        showToast('Pro locked — contact 01998888122 to unlock in database.');
+        return;
+      }
+      if (!sceneRef.current) return;
+      try {
+        const res = await sceneRef.current.loadCustomGltfFile(file);
+        const faultKinds: CustomModelPartInfo['faultKind'][] = [
+          'short_cap',
+          'cold_joint',
+          'open_trace',
+          'burnt_ic',
+        ];
+        const faultyIdx = Math.floor(Math.random() * Math.max(1, res.parts.length));
+        const parts: CustomModelPartInfo[] = res.parts.map((p, idx) => ({
+          id: p.id,
+          name: p.name,
+          isFaulty: idx === faultyIdx,
+          faultKind: faultKinds[(idx + Math.floor(Math.random() * faultKinds.length)) % faultKinds.length],
+          solderState: 'factory',
+          fluxApplied: false,
+          temperature: 26,
+          meltProgress: 0,
+          normalDiode: 0.38 + (idx % 4) * 0.04,
+          normalOhms: 1000 * (idx + 1),
+          normalVolt: 1.8 + (idx % 3) * 1.1,
+        }));
+        setTeardownVisible(false);
+        setPowerFlowOn(false);
+        setDrawerViewOpen(false);
+        setVerificationResult(null);
+        setLastReading(null);
+        setInspection(null);
+        setDcPowerOn(false);
+        setCustomModel({
+          fileName: res.fileName,
+          parts,
+          faultyPartId: parts[faultyIdx]?.id ?? '',
+        });
+        benchAudio.playShieldPop(true);
+        showToast(
+          `Loaded ${res.fileName} (${res.meshCount} meshes) centered under microscope!`,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to load 3D model.');
+      }
+    },
+    [showToast, student?.isPro],
+  );
+
+  const handleClearCustomModel = useCallback(() => {
+    sceneRef.current?.clearCustomModel(true);
+    setCustomModel(null);
+    setLastReading(null);
+    setInspection(null);
+    setVerificationResult(null);
+    showToast('Returned to workbench phone repair.');
+  }, [showToast]);
 
   const handleStartNewTicket = useCallback(
     (boardId: BoardModelId | 'random') => {
@@ -1347,6 +2057,78 @@ export default function App() {
   }, [showToast]);
 
   const handleVerifyBoot = useCallback(() => {
+    if (customModel) {
+      const issues: string[] = [];
+      customModel.parts.forEach((p) => {
+        if (p.solderState === 'removed') {
+          issues.push(`${p.name} pads are empty — place replacement with Tweezers.`);
+        } else if (p.solderState === 'placed') {
+          issues.push(`${p.name} is placed but not soldered yet.`);
+        } else if (p.isFaulty) {
+          issues.push(
+            `${p.name} still has an active fault (${p.faultKind.replace('_', ' ')}). Use Meter / Thermal Cam & repair it.`,
+          );
+        }
+      });
+
+      const timeSec = Math.max(1, Math.round((Date.now() - ticket.startedAt) / 1000));
+      if (issues.length > 0) {
+        benchAudio.playWarningBuzz();
+        setVerificationResult({
+          passed: false,
+          title: '3D Model Boot Check Failed',
+          summary: `${customModel.fileName} still has unresolved hardware faults.`,
+          issues,
+          accuracy: 0,
+          heatScore: 95,
+          timeSec,
+          earned: 0,
+          partsCost,
+          shieldReplaced: true,
+        });
+        return;
+      }
+
+      benchAudio.playBootChime();
+      const earned = Math.max(95, 160 - partsCost);
+      setVerificationResult({
+        passed: true,
+        title: 'Custom 3D Model Passes QA!',
+        summary: `${customModel.fileName} repaired & verified cleanly under the microscope.`,
+        issues: [],
+        accuracy: 100,
+        heatScore: 100,
+        timeSec,
+        earned,
+        partsCost,
+        shieldReplaced: true,
+      });
+
+      setStats((prev) => {
+        const entry = {
+          ticketNumber: `GLB-${Math.floor(1000 + Math.random() * 9000)}`,
+          phoneName: customModel.fileName,
+          faultTitle: 'Custom 3D Model Repair',
+          timeSec,
+          accuracy: 100,
+          earned,
+          timestamp: Date.now(),
+        };
+        const next: RepairProgressStats = {
+          completedRepairs: prev.completedRepairs + 1,
+          totalEarned: prev.totalEarned + earned,
+          currentStreak: prev.currentStreak + 1,
+          bestStreak: Math.max(prev.bestStreak, prev.currentStreak + 1),
+          perfectRepairs: prev.perfectRepairs + 1,
+          history: [entry, ...prev.history.slice(0, 19)],
+        };
+        saveStats(next);
+        syncStatsToPhpApi(student?.studentKey, next, entry);
+        return next;
+      });
+      return;
+    }
+
     const targetSpec = ticket.board.components.find((c) => c.id === ticket.faultyComponentId)!;
     const targetRt = components[targetSpec.id];
     const issues: string[] = [];
@@ -1420,29 +2202,28 @@ export default function App() {
     });
 
     setStats((prev) => {
+      const entry = {
+        ticketNumber: ticket.ticketNumber,
+        phoneName: ticket.board.phoneName,
+        faultTitle: ticket.fault.title,
+        timeSec,
+        accuracy,
+        earned,
+        timestamp: Date.now(),
+      };
       const next: RepairProgressStats = {
         completedRepairs: prev.completedRepairs + 1,
         totalEarned: prev.totalEarned + earned,
         currentStreak: prev.currentStreak + 1,
         bestStreak: Math.max(prev.bestStreak, prev.currentStreak + 1),
         perfectRepairs: prev.perfectRepairs + (accuracy >= 95 ? 1 : 0),
-        history: [
-          {
-            ticketNumber: ticket.ticketNumber,
-            phoneName: ticket.board.phoneName,
-            faultTitle: ticket.fault.title,
-            timeSec,
-            accuracy,
-            earned,
-            timestamp: Date.now(),
-          },
-          ...prev.history.slice(0, 19),
-        ],
+        history: [entry, ...prev.history.slice(0, 19)],
       };
       saveStats(next);
+      syncStatsToPhpApi(student?.studentKey, next, entry);
       return next;
     });
-  }, [components, partsCost, shieldRemoved, ticket, wrongSwaps]);
+  }, [components, customModel, partsCost, shieldRemoved, student?.studentKey, ticket, wrongSwaps]);
 
   const handleCycleCamera = useCallback(() => {
     const order: CameraPreset[] = ['board', 'angle', 'shop'];
@@ -1466,11 +2247,33 @@ export default function App() {
 
   const heatingInfo = useMemo(() => {
     if (!heatingCompId) return null;
+    const isIron = tool === 'soldering_iron';
+    const activeSetTemp = isIron ? solderingTemp : hotAirTemp;
+
+    if (customModel) {
+      const cp = customModel.parts.find((p) => p.id === heatingCompId);
+      if (!cp) return null;
+      const minTemp = isIron ? 285 : 290;
+      return {
+        label: cp.name,
+        temp: cp.temperature,
+        meltPct: Math.round(cp.meltProgress * 100),
+        tooCool: activeSetTemp < minTemp,
+        minTemp,
+        state:
+          cp.solderState === 'placed' || isIron
+            ? 'Tinning & soldering joint...'
+            : cp.fluxApplied
+              ? 'Flux active — melting solder...'
+              : 'Heating joint...',
+      };
+    }
+
     const spec = ticket.board.components.find((c) => c.id === heatingCompId);
     const rt = components[heatingCompId];
     if (!spec || !rt) return null;
-    const minTemp = spec.idealTemp - 55;
-    const tooCool = hotAirTemp < minTemp;
+    const minTemp = isIron ? 285 : spec.idealTemp - 55;
+    const tooCool = activeSetTemp < minTemp;
     return {
       label: spec.label,
       temp: rt.temperature,
@@ -1479,15 +2282,18 @@ export default function App() {
       minTemp,
       state:
         rt.solderState === 'placed'
-          ? 'Attaching & reflowing part...'
+          ? 'Attaching & soldering part...'
           : rt.fluxApplied
             ? 'Flux active — melting solder...'
             : 'Dry heating (apply flux for faster melt)',
     };
-  }, [heatingCompId, ticket, components, hotAirTemp]);
+  }, [heatingCompId, ticket, components, hotAirTemp, solderingTemp, tool, customModel]);
 
   const targetActive =
-    tool === 'multimeter' || tool === 'dc_power' || tool === 'hot_air';
+    tool === 'multimeter' ||
+    tool === 'dc_power' ||
+    tool === 'hot_air' ||
+    tool === 'soldering_iron';
 
   const cameraLabel =
     cameraPreset === 'board'
@@ -1518,8 +2324,19 @@ export default function App() {
       <header className="hud-opacity pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b border-white/10 bg-[#0d1219]/92 px-2.5 py-1 sm:px-3.5">
         <div className="dock-scroll pointer-events-auto flex min-w-0 items-center gap-1.5 overflow-x-auto sm:gap-2">
           <h1 className="font-display text-xs font-bold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-[13px]">
-            <span className="xl:hidden">{t.shopShort}</span>
-            <span className="hidden xl:inline">{t.shopTitle}</span>
+            {student ? (
+              <span className="flex items-center gap-1.5">
+                <span className="truncate max-w-[150px] sm:max-w-[220px]">{student.shopName}</span>
+                <span className="hidden sm:inline rounded border border-amber-400/40 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                  {student.batchNumber}
+                </span>
+              </span>
+            ) : (
+              <>
+                <span className="xl:hidden">{t.shopShort}</span>
+                <span className="hidden xl:inline">{t.shopTitle}</span>
+              </>
+            )}
           </h1>
 
           {/* 3-Option Local Store Theme Switcher */}
@@ -1694,46 +2511,85 @@ export default function App() {
             </button>
           ) : (
             <div className="pointer-events-auto max-w-[272px] rounded-xl border border-slate-700/75 bg-[#0e141c]/92 px-3 py-2 shadow-lg">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-                <span className="truncate">
-                  {ticket.customerName ? `${ticket.customerName} · ` : ''}
-                  {ticket.board.phoneName}
-                </span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="text-emerald-400 tabular-nums">${ticket.fault.reward}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSymptomHidden(true)}
-                    title="Hide symptom card"
-                    aria-label="Hide symptom card"
-                    className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  >
-                    <EyeOff className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-              <div className="mt-1 text-[11px] font-semibold text-amber-300">
-                {t.faults[ticket.fault.id]?.title ?? ticket.fault.title}
-              </div>
-              <p className="mt-0.5 text-xs leading-snug text-slate-200">
-                {t.faults[ticket.fault.id]?.customerSymptom ?? ticket.fault.customerSymptom}
-              </p>
-              {ticket.deadlineAt && (
-                <div
-                  className={`mt-1.5 flex items-center gap-1 font-mono text-[10px] tabular-nums ${
-                    ticket.deadlineAt - nowMs <= 0 ? 'text-red-400' : 'text-amber-300'
-                  }`}
-                >
-                  <Clock className="h-3 w-3" />
-                  {ticket.deadlineAt - nowMs <= 0
-                    ? t.promisedTimePassed
-                    : t.leftBonus(
-                        `${Math.floor((ticket.deadlineAt - nowMs) / 60000)}:${String(
-                          Math.floor(((ticket.deadlineAt - nowMs) % 60000) / 1000),
-                        ).padStart(2, '0')}`,
-                        ticket.timeBonus ?? 0,
-                      )}
-                </div>
+              {customModel ? (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-sky-300">
+                    <span className="flex items-center gap-1 truncate">
+                      <Box className="h-3 w-3 shrink-0" />
+                      {customModel.fileName}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleClearCustomModel}
+                        title={t.clearGlbBtn}
+                        className="rounded border border-red-500/40 bg-red-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
+                      >
+                        {t.clearGlbBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSymptomHidden(true)}
+                        title="Hide symptom card"
+                        aria-label="Hide symptom card"
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                      >
+                        <EyeOff className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[11px] font-semibold text-amber-300">
+                    Custom 3D Model Under Microscope
+                  </div>
+                  <p className="mt-0.5 text-xs leading-snug text-slate-200">
+                    Rotate &amp; zoom freely. Tap any sub-part to Inspect, Meter, Flux, Hot Air,
+                    Soldering Iron, Tweezers &amp; Test Boot.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                    <span className="truncate">
+                      {ticket.customerName ? `${ticket.customerName} · ` : ''}
+                      {ticket.board.phoneName}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="text-emerald-400 tabular-nums">${ticket.fault.reward}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSymptomHidden(true)}
+                        title="Hide symptom card"
+                        aria-label="Hide symptom card"
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                      >
+                        <EyeOff className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[11px] font-semibold text-amber-300">
+                    {t.faults[ticket.fault.id]?.title ?? ticket.fault.title}
+                  </div>
+                  <p className="mt-0.5 text-xs leading-snug text-slate-200">
+                    {t.faults[ticket.fault.id]?.customerSymptom ?? ticket.fault.customerSymptom}
+                  </p>
+                  {ticket.deadlineAt && (
+                    <div
+                      className={`mt-1.5 flex items-center gap-1 font-mono text-[10px] tabular-nums ${
+                        ticket.deadlineAt - nowMs <= 0 ? 'text-red-400' : 'text-amber-300'
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      {ticket.deadlineAt - nowMs <= 0
+                        ? t.promisedTimePassed
+                        : t.leftBonus(
+                            `${Math.floor((ticket.deadlineAt - nowMs) / 60000)}:${String(
+                              Math.floor(((ticket.deadlineAt - nowMs) % 60000) / 1000),
+                            ).padStart(2, '0')}`,
+                            ticket.timeBonus ?? 0,
+                          )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1769,26 +2625,6 @@ export default function App() {
             </div>
           )}
 
-          {teardownVisible && !powerFlowOn && (
-            <div className="pointer-events-auto">
-              <TeardownPanel
-                visible={teardownVisible}
-                removedLayers={removedLayers}
-                autoRunning={teardownAutoRunning}
-                collapsed={teardownCollapsed}
-                t={t}
-                onToggleCollapse={() => setTeardownCollapsed((c) => !c)}
-                onToggleLayer={handleToggleTeardownLayer}
-                onAutoOpen={handleAutoOpenTeardown}
-                onAutoClose={handleAutoCloseTeardown}
-                onClose={() => {
-                  stopTeardownTimer();
-                  setTeardownVisible(false);
-                }}
-              />
-            </div>
-          )}
-
           {drawerViewOpen && (
             <div className="pointer-events-auto">
               <DrawerPanel
@@ -1801,7 +2637,7 @@ export default function App() {
             </div>
           )}
 
-          {showHelp && !powerFlowOn && !teardownVisible && !drawerViewOpen && (
+          {showHelp && !powerFlowOn && !drawerViewOpen && (
             <div className="pointer-events-auto">
               <HelpGuide
                 steps={helpSteps}
@@ -1866,6 +2702,8 @@ export default function App() {
                 hotAirFlow={hotAirFlow}
                 onHotAirTempChange={setHotAirTemp}
                 onHotAirFlowChange={setHotAirFlow}
+                solderingTemp={solderingTemp}
+                onSolderingTempChange={setSolderingTemp}
                 heatingInfo={heatingInfo}
               />
             </div>
@@ -1987,16 +2825,12 @@ export default function App() {
                     setTeardownVisible((v) => {
                       const next = !v;
                       if (next) {
-                        setTeardownCollapsed(false);
-                        setShowHelp(false);
                         setPowerFlowOn(false);
                         if (drawerViewOpen) {
                           setDrawerViewOpen(false);
                           sceneRef.current?.setDrawerViewOpen(false);
                         }
-                        sceneRef.current?.setAssemblyState(true, removedLayers, true);
-                      } else {
-                        stopTeardownTimer();
+                        sceneRef.current?.setAssemblyState(true, removedLayers, false);
                       }
                       return next;
                     });
@@ -2099,6 +2933,50 @@ export default function App() {
                   {cameraLabel}
                 </button>
 
+                <input
+                  ref={glbInputRef}
+                  type="file"
+                  accept=".glb,.gltf"
+                  className="hidden"
+                  onChange={handleGlbFileSelected}
+                />
+                <button
+                  type="button"
+                  onClick={handleGlbUploadTrigger}
+                  title={
+                    student?.isPro
+                      ? t.uploadGlbBtn
+                      : 'Pro Feature — Contact 01998888122 to unlock in database'
+                  }
+                  className={`relative flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    customModel
+                      ? 'bg-emerald-500 text-slate-950 font-semibold'
+                      : student?.isPro
+                        ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  }`}
+                >
+                  {student?.isPro ? <Upload className="h-4 w-4" /> : <Lock className="h-3.5 w-3.5" />}
+                  <span className="hidden md:inline">{t.uploadGlbBtn}</span>
+                  {!student?.isPro && (
+                    <span className="ml-0.5 rounded bg-amber-500 px-1 py-0.5 text-[9px] font-bold leading-none text-slate-950">
+                      <Crown className="inline h-2.5 w-2.5 mr-0.5" />
+                      {t.proBadge}
+                    </span>
+                  )}
+                </button>
+                {customModel && (
+                  <button
+                    type="button"
+                    onClick={handleClearCustomModel}
+                    title={t.clearGlbBtn}
+                    className="flex min-h-[44px] items-center gap-1 rounded-xl border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-red-200 hover:bg-red-500/25 whitespace-nowrap"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span className="hidden lg:inline">{t.clearGlbBtn}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleVerifyBoot}
@@ -2141,13 +3019,40 @@ export default function App() {
           muted={muted}
           graphicsQuality={graphicsQuality}
           uiOpacity={uiOpacity}
+          matColor={matColor}
+          microscopeColor={microscopeColor}
           completedRepairs={stats.completedRepairs}
           totalEarned={stats.totalEarned}
+          isPro={Boolean(student?.isPro)}
+          studentMobile={student?.mobileNumber}
+          refreshingPro={proRefreshBusy}
+          onRefreshProStatus={() => void refreshStudentStatus(true)}
+          onTriggerGlbUpload={handleGlbUploadTrigger}
           onToggleMute={toggleMute}
           onChangeGraphics={handleChangeGraphics}
           onChangeOpacity={setUiOpacity}
+          onChangeMatColor={handleChangeMatColor}
+          onChangeMicroscopeColor={handleChangeMicroscopeColor}
           onResetStats={handleResetStats}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {/* Mandatory Visitor Registration & Database Block Enforcement Gate */}
+      {(!student || blockedMessage !== null) && (
+        <VisitorGateModal
+          lang={lang}
+          blockedMessage={blockedMessage}
+          onToggleLanguage={handleToggleLanguage}
+          onVerified={(verifiedStudent) => {
+            setBlockedMessage(null);
+            setStudent(verifiedStudent);
+            saveStudentSession(verifiedStudent);
+            sceneRef.current?.setShopName(verifiedStudent.shopName);
+          }}
+          onBlocked={(reason) => {
+            setBlockedMessage(reason);
+          }}
         />
       )}
     </div>

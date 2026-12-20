@@ -383,63 +383,132 @@ export function createBGAPadTexture(cols: number, rows: number, maxAniso: number
 }
 
 /**
- * Generates blue-slate anti-static silicone repair mat texture with grid & metric ruler
+ * Generates magnetic heat-insulation silicone repair mat texture inspired by
+ * multi-compartment technician pads (no brand text) with dynamic base color.
  */
-export function createESDMatTexture(maxAniso: number): THREE.CanvasTexture {
+export function createESDMatTexture(maxAniso: number, baseHex = '#cbd2d9'): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(1024, 1024);
 
-  ctx.fillStyle = '#192a38';
+  ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 1024, 1024);
 
-  // Fine matte silicone stipple
-  for (let i = 0; i < 6000; i++) {
+  // Subtle silicone micro-grain
+  for (let i = 0; i < 6500; i++) {
     const x = (i * 193) % 1024;
     const y = (i * 311) % 1024;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,0,0.04)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.035)';
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Precision grid lines in work area
-  ctx.strokeStyle = 'rgba(148, 184, 210, 0.14)';
-  ctx.lineWidth = 1;
-  for (let g = 64; g < 960; g += 48) {
-    ctx.beginPath();
-    ctx.moveTo(g, 90);
-    ctx.lineTo(g, 930);
-    ctx.stroke();
+  // Outer raised silicone rim shadow
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.24)';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(18, 18, 988, 988);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, 24, 976, 976);
 
+  // Upper partitioned cubby & tray strip (matching top pockets on silicone pad)
+  const drawTraySlot = (x: number, y: number, w: number, h: number) => {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
     ctx.beginPath();
-    ctx.moveTo(64, g);
-    ctx.lineTo(960, g);
+    ctx.roundRect(x, y, w, h, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
+  };
+
+  // Top row long storage slots
+  drawTraySlot(42, 40, 210, 56);
+  drawTraySlot(266, 40, 175, 56);
+  drawTraySlot(454, 40, 165, 56);
+  drawTraySlot(632, 40, 225, 56);
+
+  // Circular magnetic dish + badge ring on upper right
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.1)';
+  ctx.beginPath();
+  ctx.arc(926, 78, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(926, 78, 30, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Second row small screw compartments (left & center) + tool pocket (right)
+  for (let i = 0; i < 6; i++) {
+    drawTraySlot(42 + i * 94, 112, 84, 62);
+  }
+  drawTraySlot(616, 112, 240, 62);
+
+  // Clean recessed central work zone
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.beginPath();
+  ctx.roundRect(44, 198, 706, 710, 10);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Faint micro-rework alignment lines inside center zone
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.075)';
+  ctx.lineWidth = 1;
+  for (let gx = 92; gx < 730; gx += 48) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 212);
+    ctx.lineTo(gx, 892);
+    ctx.stroke();
+  }
+  for (let gy = 240; gy < 892; gy += 48) {
+    ctx.beginPath();
+    ctx.moveTo(58, gy);
+    ctx.lineTo(736, gy);
     ctx.stroke();
   }
 
-  // Major crosshairs
-  ctx.strokeStyle = 'rgba(148, 184, 210, 0.28)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(64, 90, 896, 840);
-
-  // Metric ruler marks along bottom border
-  ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.52)';
-  ctx.font = 'bold 14px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  for (let cm = 0; cm <= 24; cm++) {
-    const x = 96 + (cm / 24) * 832;
-    ctx.beginPath();
-    ctx.moveTo(x, 960);
-    ctx.lineTo(x, cm % 5 === 0 ? 934 : 946);
-    ctx.stroke();
-    if (cm % 2 === 0) {
-      ctx.fillText(`${cm}`, x, 986);
+  // Right-side numbered screw organizer grid matrix (like lower-right of reference pad)
+  drawTraySlot(768, 198, 214, 710);
+  for (let row = 0; row < 12; row++) {
+    for (let col = 0; col < 6; col++) {
+      const hx = 790 + col * 34;
+      const hy = 230 + row * 54;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+      ctx.beginPath();
+      ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
   }
 
-  // Molded label
-  ctx.fillStyle = 'rgba(186, 214, 234, 0.28)';
-  ctx.font = 'bold 20px "Outfit", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('ESD ANTI-STATIC WORK MAT  ·  MICRO-REWORK ZONE', 78, 66);
+  // Precision metric ruler markings along bottom front border
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+  ctx.font = 'bold 14px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  for (let cm = 0; cm <= 30; cm++) {
+    const x = 64 + (cm / 30) * 896;
+    ctx.beginPath();
+    ctx.moveTo(x, 976);
+    ctx.lineTo(x, cm % 5 === 0 ? 948 : 962);
+    ctx.stroke();
+    if (cm % 5 === 0) {
+      ctx.fillText(`${cm}`, x, 938);
+    }
+  }
+
+  // Subtle corner silicone texture spec box (no brand text)
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+  ctx.fillRect(838, 932, 134, 46);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(838, 932, 134, 46);
 
   return configureColorTexture(new THREE.CanvasTexture(canvas), maxAniso);
 }

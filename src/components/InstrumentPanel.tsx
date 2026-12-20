@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Flame, Power, Thermometer, Zap } from 'lucide-react';
+import { Eye, EyeOff, Flame, PenTool, Power, Thermometer, Zap } from 'lucide-react';
 import type { MultimeterMode, ProbeReading, ToolId } from '../game/types';
 
 interface InstrumentPanelProps {
@@ -19,6 +19,8 @@ interface InstrumentPanelProps {
   hotAirFlow: number;
   onHotAirTempChange: (v: number) => void;
   onHotAirFlowChange: (v: number) => void;
+  solderingTemp: number;
+  onSolderingTempChange: (v: number) => void;
   heatingInfo: {
     label: string;
     temp: number;
@@ -47,6 +49,8 @@ export function InstrumentPanel({
   hotAirFlow,
   onHotAirTempChange,
   onHotAirFlowChange,
+  solderingTemp,
+  onSolderingTempChange,
   heatingInfo,
 }: InstrumentPanelProps) {
   if (tool === 'multimeter') {
@@ -360,6 +364,105 @@ export function InstrumentPanel({
         ) : (
           <p className="mt-1.5 text-[10px] leading-snug text-slate-400 sm:mt-2 sm:text-[11px]">
             Hold any IC or passive part to melt or attach.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  if (tool === 'soldering_iron') {
+    if (collapsed) {
+      return (
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          className="fixed right-2.5 bottom-20 z-25 flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-[#0e141c]/95 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 shadow-lg sm:static"
+        >
+          <PenTool className="h-3.5 w-3.5 text-sky-400" />
+          Solder {solderingTemp}°C
+        </button>
+      );
+    }
+
+    const isTooHot = solderingTemp > 400;
+    return (
+      <div className="fixed right-2 bottom-20 z-25 w-[186px] rounded-xl border border-sky-500/40 bg-[#0e141c]/95 p-2.5 shadow-2xl sm:static sm:w-[260px] sm:border-slate-700/80 sm:p-3">
+        <div className="flex items-center justify-between gap-1.5 pb-1.5 sm:pb-2">
+          <span className="flex items-center gap-1 text-[11px] font-semibold text-slate-200 sm:gap-1.5 sm:text-xs">
+            <PenTool className="h-3.5 w-3.5 text-sky-400" />
+            Soldering Iron
+          </span>
+          <div className="flex items-center gap-1">
+            <span
+              className={`font-mono text-[11px] font-bold tabular-nums sm:text-xs ${
+                isTooHot ? 'text-red-400' : 'text-sky-400'
+              }`}
+            >
+              {solderingTemp}°C
+            </span>
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="Hide Soldering Iron panel"
+              aria-label="Hide Soldering Iron panel"
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2 sm:space-y-2.5">
+          <div>
+            <div className="mb-1 flex justify-between text-[10px] text-slate-300 sm:text-[11px]">
+              <span>Tip Temp</span>
+              <span className="font-mono tabular-nums text-slate-400">340–370°C</span>
+            </div>
+            <input
+              type="range"
+              min={260}
+              max={420}
+              step={5}
+              value={solderingTemp}
+              onChange={(e) => onSolderingTempChange(Number(e.target.value))}
+              className="bench-slider w-full"
+            />
+          </div>
+        </div>
+
+        {heatingInfo ? (
+          <div className="mt-2 rounded-lg border border-slate-700 bg-slate-900/90 p-2 sm:mt-2.5">
+            <div className="flex items-center justify-between text-[10px] sm:text-[11px]">
+              <span className="font-mono font-semibold text-slate-200">{heatingInfo.label}</span>
+              <span className="font-mono tabular-nums text-sky-400">
+                {Math.round(heatingInfo.temp)}°C
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`h-full transition-all duration-100 ${
+                  heatingInfo.meltPct >= 99
+                    ? 'bg-emerald-500'
+                    : heatingInfo.tooCool
+                      ? 'bg-slate-500'
+                      : 'bg-sky-500'
+                }`}
+                style={{ width: `${Math.min(100, heatingInfo.meltPct)}%` }}
+              />
+            </div>
+            <div
+              className={`mt-1 text-[10px] ${
+                heatingInfo.tooCool ? 'font-semibold text-amber-300' : 'text-slate-400'
+              }`}
+            >
+              {heatingInfo.tooCool && heatingInfo.minTemp
+                ? `Raise tip temp ≥ ${heatingInfo.minTemp}°C`
+                : heatingInfo.state}
+            </div>
+          </div>
+        ) : (
+          <p className="mt-1.5 text-[10px] leading-snug text-slate-400 sm:mt-2 sm:text-[11px]">
+            Press &amp; hold any placed part, 2-pin SMD, or custom joint to tin &amp; solder.
           </p>
         )}
       </div>

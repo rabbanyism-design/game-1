@@ -69,8 +69,13 @@ export interface Translations {
     multimeter: string;
     flux: string;
     hot_air: string;
+    soldering_iron: string;
     tweezers: string;
   };
+  uploadGlbBtn: string;
+  proBadge: string;
+  clearGlbBtn: string;
+  toastRandomProblem: string;
   formatQueueTime: (minutes: number) => string;
   keypad: string;
   drawerBtn: string;
@@ -169,8 +174,13 @@ const EN: Translations = {
     multimeter: 'Meter',
     flux: 'Flux',
     hot_air: 'Hot Air',
+    soldering_iron: 'Soldering',
     tweezers: 'Tweezers',
   },
+  uploadGlbBtn: 'Upload .GLB/.GLTF',
+  proBadge: 'PRO',
+  clearGlbBtn: 'Exit 3D Model',
+  toastRandomProblem: 'New random fault generated on the workbench!',
   formatQueueTime: (minutes) => (minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`),
   keypad: 'Keypad',
   drawerBtn: 'Drawer',
@@ -322,8 +332,13 @@ const BN: Translations = {
     multimeter: 'মিটার',
     flux: 'ফ্লাক্স',
     hot_air: 'হট এয়ার',
+    soldering_iron: 'সোল্ডারিং',
     tweezers: 'টুইজার',
   },
+  uploadGlbBtn: '.GLB/.GLTF আপলোড',
+  proBadge: 'PRO',
+  clearGlbBtn: 'মডেল বন্ধ করুন',
+  toastRandomProblem: 'ওয়ার্কবেঞ্চে নতুন র‍্যান্ডম সমস্যা তৈরি হয়েছে!',
   formatQueueTime: (minutes) =>
     minutes >= 60 ? `${minutes / 60} ঘণ্টা` : `${minutes} মি.`,
   keypad: 'বাটন ফোন',

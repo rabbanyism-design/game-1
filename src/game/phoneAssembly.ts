@@ -434,7 +434,7 @@ export class PhoneAssemblyRig {
           [-0.65, 0.62],
           [0.65, 0.0],
         ];
-    lensCoords.forEach(([lx, lz]) => {
+    lensCoords.forEach(([lx, lz], lIdx) => {
       const ring = new THREE.Mesh(
         this.track(new THREE.CylinderGeometry(0.46, 0.46, 0.14, 20)),
         chromeMat,
@@ -445,6 +445,15 @@ export class PhoneAssemblyRig {
         this.track(new THREE.MeshStandardMaterial({ color: '#0b192c', roughness: 0.08, metalness: 0.85 })),
       );
       glass.position.copy(ring.position);
+      const camInfo: AssemblyPartInfo = {
+        id: `rear_camera_lens_${lIdx}`,
+        layer: 'cameras_lidar',
+        name: isClassic ? 'Rear Camera' : 'Rear Camera Module (Triple)',
+        category: 'Optics',
+        description: 'Main wide, ultra-wide, and telephoto optical-stabilized camera sensors.',
+      };
+      this.tagPart(ring, camInfo);
+      this.tagPart(glass, camInfo);
       gCam.add(ring, glass);
     });
 
